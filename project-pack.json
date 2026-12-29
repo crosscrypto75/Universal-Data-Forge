@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "v1-draft",
+  "id": "ufd",
+  "version": "0.1.0",
+  "kind": "declarative-project-pack",
+  "coreCompatibility": {
+    "min": "v1-draft"
+  },
+  "references": {
+    "adapters": [
+      "codex-cli.native",
+      "claude-cli.native"
+    ],
+    "tools": [
+      "workspace.scoped-write"
+    ],
+    "validators": [
+      "node.test",
+      "claude.read-only-review"
+    ],
+    "schemas": [],
+    "skills": []
+  },
+  "extensions": {
+    "ufd/pilot-v1": {
+      "schemaRef": "ufd.pilot-v1",
+      "payload": {
+        "source": "src/photo-record.mjs",
+        "test": "test/photo-record.test.mjs",
+        "models": [
+          "gpt-6-luna",
+          "gpt-6-sol"
+        ]
+      }
+    }
+  }
+}

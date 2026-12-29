@@ -1,0 +1,4 @@
+{
+  "id": "UH-UFD-001",
+  "objective": "Implement an exported normalizePhotoRecord(record) function for synthetic MycoMap dataset metadata. Accept an object with photoId, sourceUrl and license, all strings. Trim ID and license and reject blanks; reject whitespace in the trimmed URL, require an absolute HTTPS URL with a hostname and no credentials, and use URL.href for its canonical representation. Return a new plain object containing only those three fields, without mutating input. Throw TypeError for invalid input. Add node:test coverage for valid normalization, extra field removal, invalid fields, non-HTTPS and credentials. Use the standard library only. Write only src/photo-record.mjs and test/photo-record.test.mjs."
+}
