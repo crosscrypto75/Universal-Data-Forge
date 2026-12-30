@@ -32,7 +32,8 @@
                                                             "source":  "src/photo-record.mjs",
                                                             "test":  "test/photo-record.test.mjs",
                                                             "models":  [
-                                                                           "gpt-6-luna"
+                                                                           "gpt-6-luna",
+                                                                           "gpt-6.2-sol"
                                                                        ],
                                                             "files":  [
                                                                           "src/photo-record.mjs",
