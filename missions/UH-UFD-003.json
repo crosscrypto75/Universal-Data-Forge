@@ -1,0 +1,24 @@
+{
+    "objective":  "Create a minimal, functional local web interface for UFD. Implement a dependency-free Node HTTP service that serves a usable browser UI, searches GBIF using the existing connector, previews records with individual license and identification status, allows selecting only eligible records, starts bounded downloads through the existing pipeline into a clearly disclosed local UFD data folder, and exposes progress/results/errors. Keep the six configured fungi, max 50, no AI/API key, and never download pending rights. Add focused HTTP/UI tests with injected fetch and temporary filesystem. Provide a one-command local start entry point or direct node invocation. Only modify files declared in the Project Pack and run its declared tests. Do not fetch or download real data during implementation. Do not inspect neighboring workspaces, credentials, or home directories.",
+    "id":  "UH-UFD-003",
+    "roles":  {
+                  "escalation":  {
+                                     "effort":  "high",
+                                     "model":  "gpt-6.2-sol",
+                                     "after":  2
+                                 },
+                  "corrector":  {
+                                    "model":  "gpt-6-luna",
+                                    "effort":  "high"
+                                },
+                  "validator":  {
+                                    "provider":  "codex",
+                                    "effort":  "medium",
+                                    "model":  "gpt-6.2-sol"
+                                },
+                  "builder":  {
+                                  "model":  "gpt-6-luna",
+                                  "effort":  "medium"
+                              }
+              }
+}

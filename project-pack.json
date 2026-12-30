@@ -29,8 +29,8 @@
                        "ufd/pilot-v1":  {
                                             "schemaRef":  "ufd.pilot-v1",
                                             "payload":  {
-                                                            "source":  "src/photo-record.mjs",
-                                                            "test":  "test/photo-record.test.mjs",
+                                                            "source":  "src/web-app.mjs",
+                                                            "test":  "test/web-app.test.mjs",
                                                             "models":  [
                                                                            "gpt-6-luna",
                                                                            "gpt-6.2-sol"
@@ -46,7 +46,9 @@
                                                                           "test/pipeline.test.mjs",
                                                                           "test/download.test.mjs",
                                                                           "test/personal-import.test.mjs",
-                                                                          "demo/gbif-sample.mjs"
+                                                                          "demo/gbif-sample.mjs",
+                                                                          "src/web-app.mjs",
+                                                                          "test/web-app.test.mjs"
                                                                       ]
                                                         }
                                         }
