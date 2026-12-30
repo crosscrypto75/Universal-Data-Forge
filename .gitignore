@@ -1,2 +1,10 @@
 node_modules/
 coverage/
+data/
+datasets/
+models/
+trained-models/
+personal/
+imports/
+*.part
+*.checkpoint
