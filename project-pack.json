@@ -1,37 +1,53 @@
 {
-  "schemaVersion": "v1-draft",
-  "id": "ufd",
-  "version": "0.1.0",
-  "kind": "declarative-project-pack",
-  "coreCompatibility": {
-    "min": "v1-draft"
-  },
-  "references": {
-    "adapters": [
-      "codex-cli.native",
-      "claude-cli.native"
-    ],
-    "tools": [
-      "workspace.scoped-write"
-    ],
-    "validators": [
-      "node.test",
-      "claude.read-only-review"
-    ],
-    "schemas": [],
-    "skills": []
-  },
-  "extensions": {
-    "ufd/pilot-v1": {
-      "schemaRef": "ufd.pilot-v1",
-      "payload": {
-        "source": "src/photo-record.mjs",
-        "test": "test/photo-record.test.mjs",
-        "models": [
-          "gpt-6-luna",
-          "gpt-6-sol"
-        ]
-      }
-    }
-  }
+    "schemaVersion":  "v1-draft",
+    "id":  "ufd",
+    "version":  "0.1.0",
+    "kind":  "declarative-project-pack",
+    "coreCompatibility":  {
+                              "min":  "v1-draft"
+                          },
+    "references":  {
+                       "adapters":  [
+                                        "codex-cli.native",
+                                        "claude-cli.native"
+                                    ],
+                       "tools":  [
+                                     "workspace.scoped-write"
+                                 ],
+                       "validators":  [
+                                          "node.test",
+                                          "claude.read-only-review"
+                                      ],
+                       "schemas":  [
+
+                                   ],
+                       "skills":  [
+
+                                  ]
+                   },
+    "extensions":  {
+                       "ufd/pilot-v1":  {
+                                            "schemaRef":  "ufd.pilot-v1",
+                                            "payload":  {
+                                                            "source":  "src/photo-record.mjs",
+                                                            "test":  "test/photo-record.test.mjs",
+                                                            "models":  [
+                                                                           "gpt-6-luna"
+                                                                       ],
+                                                            "files":  [
+                                                                          "src/photo-record.mjs",
+                                                                          "src/connectors/source.mjs",
+                                                                          "src/connectors/gbif.mjs",
+                                                                          "src/collection/pipeline.mjs",
+                                                                          "src/collection/download.mjs",
+                                                                          "src/collection/personal-import.mjs",
+                                                                          "test/photo-record.test.mjs",
+                                                                          "test/pipeline.test.mjs",
+                                                                          "test/download.test.mjs",
+                                                                          "test/personal-import.test.mjs",
+                                                                          "demo/gbif-sample.mjs"
+                                                                      ]
+                                                        }
+                                        }
+                   }
 }
