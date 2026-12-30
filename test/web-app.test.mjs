@@ -19,7 +19,15 @@ test('serves a disclosed local UI and searches through the injected connector wi
   const connector = { search: async options => { requests.push(options); return [{ photoId: 'ok', scientificName: 'Boletus edulis', license: 'CC BY 4.0', identification: { status: 'unverified' } }]; } };
   await withServer({ connector }, async base => {
     const page = await fetch(base); const html = await page.text();
-    assert.equal(page.status, 200); assert.match(html, /\.\/data\//); assert.match(html, /Pending rights cannot be selected/);
+    assert.equal(page.status, 200); assert.match(html, /\.\/data\//); assert.match(html, /en attente/);
+    assert.match(html, /prefers-color-scheme:dark/); assert.match(html, /id="theme"/); assert.match(html, /aria-pressed="false"/);
+    assert.match(html, /@media\(max-width:760px\)/); assert.match(html, /prefers-reduced-motion:reduce/);
+    assert.match(html, /@media\(prefers-reduced-transparency:reduce\)/);
+    assert.match(html, /&Agrave; venir/); assert.match(html, /GBIF/); assert.match(html, /id="download"/);
+    assert.doesNotMatch(html, /184 532|324 membres|12 480 \/ 17 200/);
+    assert.match(html, /@supports not \(\(backdrop-filter:blur\(1px\)\)/);
+    assert.match(html, /id="search"/); assert.match(html, /id="download"/); assert.match(html, /aria-live="polite"/);
+    assert.match(html, /id="job-results"/); assert.match(html, /summary>D&eacute;tails de t&eacute;l&eacute;chargement par photo/);
     const result = await json(base, '/api/search', { limit: 500 });
     assert.equal(result.status, 400);
     const response = await json(base, '/api/search', { limit: 50 }); const payload = await response.json();
@@ -233,7 +241,8 @@ test('browser UI selects only eligible photos and polls visible progress', async
     const script = html.match(/<script>([\s\S]*?)<\/script>/)?.[1];
     assert.ok(script);
     class Element {
-      constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.dataset = {}; this.checked = false; this.disabled = false; this.textContent = ''; }
+      constructor(tag) { this.tag = tag; this.children = []; this.listeners = {}; this.attributes = {}; this.dataset = {}; this.checked = false; this.disabled = false; this.hidden = false; this.textContent = ''; this.style = { setProperty() {} }; }
+      setAttribute(name, value) { this.attributes[name] = value; }
       append(...nodes) { this.children.push(...nodes); }
       replaceChildren(...nodes) { this.children = [...nodes]; }
       remove() { for (const element of elements.values()) element.children = element.children.filter(child => child !== this); }
@@ -242,34 +251,55 @@ test('browser UI selects only eligible photos and polls visible progress', async
       querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     }
     const descendants = node => node.children.flatMap(child => [child, ...descendants(child)]);
-    const elements = new Map(['status', 'rows', 'download', 'search'].map(id => [id, new Element(id)]));
-    const timers = [], jobs = [{ status: 'running', completed: 1, total: 2, results: [] }, { status: 'complete', completed: 2, total: 2, results: [] }];
-    const document = { querySelector: selector => elements.get(selector.slice(1)), createElement: tag => new Element(tag) };
+    const elements = new Map(['status', 'gallery', 'download', 'search', 'theme', 'sidebar', 'sidebar-toggle', 'floating-progress', 'floating-state', 'floating-fill', 'floating-percent', 'progress-gauge', 'job-details', 'job-results', 'result-count', 'selection-count', 'progress-state', 'progress-percent', 'progress-fill', 'progress-track'].map(id => [id, new Element(id)]));
+    elements.get('progress-fill').style = {};
+    const timers = [], jobs = [{ status: 'running', completed: 1, total: 2, results: [] }, { status: 'complete', completed: 2, total: 2, results: [{ photoId: 'eligible-ui', license: 'CC BY 4.0' }] }];
+    const document = { documentElement: { dataset: {}, style: { setProperty() {} } }, querySelector: selector => elements.get(selector.startsWith('#') ? selector.slice(1) : selector), querySelectorAll: selector => selector === '.photo-select' ? descendants(elements.get('gallery')).filter(node => node.className === 'photo-select') : [], createElement: tag => new Element(tag), createTextNode: text => ({ tag: '#text', textContent: text, children: [] }) };
     const fetchImpl = async (url, options) => {
       if (String(url) === '/api/search') return { ok: true, json: async () => ({ searchId: 'ui-search', records: await connector.search(), taxa: [] }) };
       if (String(url) === '/api/downloads') return { ok: true, json: async () => ({ id: 'ui-job' }) };
       return { ok: true, json: async () => jobs.shift() };
     };
-    runInNewContext(script, { document, fetch: fetchImpl, setTimeout: callback => { timers.push(callback); }, encodeURIComponent, JSON, Error });
+    const systemTheme = { matches: true, listeners: {}, addEventListener(name, callback) { this.listeners[name] = callback; } };
+    runInNewContext(script, { document, fetch: fetchImpl, setTimeout: callback => { timers.push(callback); }, matchMedia: () => systemTheme, encodeURIComponent, JSON, Error });
+    const theme = elements.get('theme');
+    assert.equal(theme.attributes['aria-pressed'], 'true');
+    systemTheme.matches = false;
+    systemTheme.listeners.change({ matches: false });
+    assert.equal(theme.attributes['aria-pressed'], 'false');
+    theme.onclick();
+    assert.equal(document.documentElement.dataset.theme, 'dark');
+    assert.equal(theme.attributes['aria-pressed'], 'true');
+    theme.onclick();
+    assert.equal(document.documentElement.dataset.theme, 'light');
+    assert.equal(theme.attributes['aria-pressed'], 'false');
     await elements.get('search').onclick();
-    const rows = elements.get('rows').children;
+    const rows = elements.get('gallery').children;
     assert.equal(rows.length, 2);
     const [eligible, pending] = rows.map(row => descendants(row).find(node => node.tag === 'input'));
     assert.equal(eligible.disabled, false);
     assert.equal(pending.disabled, true);
+    assert.match(eligible.attributes['aria-label'], /Boletus edulis.*77.*eligible-ui.*CC BY 4.0/);
+    assert.match(pending.attributes['aria-label'], /Boletus edulis.*78.*pending-ui.*CC BY-NC 4.0/);
     assert.ok(descendants(rows[0]).some(node => node.tag === 'img'));
     const preview = descendants(rows[0]).find(node => node.tag === 'img');
     preview.listeners.error();
-    assert.match(descendants(rows[0]).find(node => node.tag === 'span').textContent, /Preview unavailable/);
+    assert.match(descendants(rows[0]).find(node => node.className === 'img-unavailable').textContent, /Aper\u00e7u indisponible/);
     assert.ok(descendants(rows[0]).some(node => node.tag === 'a'));
     eligible.checked = true;
     eligible.listeners.change();
     assert.equal(elements.get('download').disabled, false);
+    elements.get('job-details').hidden = false;
+    elements.get('job-results').textContent = 'previous job';
     await elements.get('download').onclick();
+    assert.equal(elements.get('job-details').hidden, true);
+    assert.equal(elements.get('job-results').textContent, '');
     for (let i = 0; i < 10 && timers.length === 0; i++) await Promise.resolve();
-    assert.match(elements.get('status').textContent, /running · 1\/2 completed/);
+    assert.match(elements.get('status').textContent, /En cours · 1 \/ 2 photos/);
     await timers.shift()();
-    assert.match(elements.get('status').textContent, /complete · 2\/2 completed/);
+    assert.match(elements.get('status').textContent, /Terminé · 2 \/ 2 photos/);
+    assert.equal(elements.get('job-details').hidden, false);
+    assert.match(elements.get('job-results').textContent, /eligible-ui/);
     assert.equal(elements.get('download').disabled, false);
     assert.equal(elements.get('search').disabled, false);
     assert.equal(eligible.disabled, false);

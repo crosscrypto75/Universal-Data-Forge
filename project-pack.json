@@ -21,9 +21,10 @@
                        "schemas":  [
 
                                    ],
-                       "skills":  [
-
-                                  ]
+                "skills":  [
+                                 "apple-design",
+                                 "apple-liquid-glass"
+                             ]
                    },
     "extensions":  {
                        "ufd/pilot-v1":  {
