@@ -8,7 +8,7 @@ function acquisitionSnapshot(record) {
 }
 
 /** Eligible records are the only records passed to downloadRecord. */
-export async function collect(connector, { limit = 50, downloadRecord, recoverRecord, persistManifest, previousManifest } = {}) {
+export async function collect(connector, { limit = 50, downloadRecord, recoverRecord, persistManifest, previousManifest, onRecordComplete } = {}) {
   if (!Number.isInteger(limit) || limit < 0 || limit > 50) throw new RangeError('limit must be from 0 to 50');
   const previousRecords = previousManifest?.records ?? [];
   const previous = new Map(previousRecords.map(record => [record.photoId, record]));
@@ -26,15 +26,18 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
   const newSlots = Math.max(0, limit - records.length);
   records.push(...freshRecords.filter(record => !currentIds.has(record.photoId)).slice(0, newSlots));
   const selected = new Map(previous);
-  for (const record of records) {
-    const saved = previous.get(record.photoId);
+  function refreshRights(record, fallback) {
     const directAssessment = connector.getMediaLicenseAssessment?.(record.mediaUrl);
-    const currentRights = directAssessment?.eligibility === 'pending' ? directAssessment : freshRightsByUrl.get(record.mediaUrl);
+    const currentRights = directAssessment?.eligibility === 'pending' ? directAssessment : fallback;
     if (currentRights) {
       record.license = currentRights.license;
       if (currentRights.licenseClaims) record.licenseClaims = currentRights.licenseClaims;
     }
-    record.eligibility = classifyLicense(record.license);
+    record.eligibility = currentRights?.eligibility === 'pending' ? 'pending' : classifyLicense(record.license);
+  }
+  for (const record of records) {
+    const saved = previous.get(record.photoId);
+    refreshRights(record, freshRightsByUrl.get(record.mediaUrl));
     if (saved?.download) {
       record.download = saved.download;
       record.acquisition = saved.acquisition ?? acquisitionSnapshot(saved);
@@ -45,14 +48,17 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
   if (persistManifest) await persistManifest(createManifest([...selected.values()]));
   for (const record of records) {
     const saved = previous.get(record.photoId);
-    record.eligibility = classifyLicense(record.license);
-    if (saved?.download) {
-      record.download = saved.download;
-      record.acquisition = saved.acquisition ?? acquisitionSnapshot(saved);
-      if (saved.downloadError) record.downloadError = saved.downloadError;
-    }
-    if (saved?.download && !saved.downloadError) {
+    if (saved?.download && !saved.downloadError && !recoverRecord) {
+      refreshRights(record);
+      onRecordComplete?.(record);
       continue;
+    }
+    if (saved?.download && !saved.downloadError && recoverRecord) {
+      try {
+        const verified = await recoverRecord(record);
+        if (verified) { record.download = verified; refreshRights(record); onRecordComplete?.(record); continue; }
+        record.downloadError = 'saved download could not be verified; attempting recovery';
+      } catch (error) { record.downloadError = error instanceof Error ? error.message : 'saved download verification failed'; }
     }
     if (!saved?.download && recoverRecord) {
       try {
@@ -63,6 +69,7 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
         }
       } catch (error) { record.recoveryError = error instanceof Error ? error.message : 'local recovery failed'; }
     }
+    refreshRights(record);
     if (record.eligibility === 'eligible' && downloadRecord) {
       try { record.download = await downloadRecord(record); delete record.downloadError; record.acquisition = record.download?.acquisition ?? acquisitionSnapshot(record); }
       catch (error) {
@@ -71,6 +78,8 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
         record.downloadError = error instanceof Error ? error.message : 'download failed';
       }
     }
+    refreshRights(record);
+    onRecordComplete?.(record);
   }
   const merged = new Map(previous);
   for (const record of records) merged.set(record.photoId, record);

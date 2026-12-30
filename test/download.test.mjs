@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Readable, Writable } from 'node:stream';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { downloadEligible, recoverCompletedDownload, createSha256Deduper } from '../src/collection/download.mjs';
@@ -131,7 +130,7 @@ test('rejects a resumed body whose length disagrees with Content-Range', async (
 });
 
 test('default filesystem publication never replaces an existing destination', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ufd-download-')); const destination = join(dir, 'image.img');
+  const dir = await mkdtemp(join(process.cwd(), '.ufd-download-')); const destination = join(dir, 'image.img');
   try {
     await writeFile(destination, 'keep existing');
     await assert.rejects(() => downloadEligible({ license: 'CC BY 4.0', mediaUrl: 'https://example.test/no-clobber' }, {
@@ -142,7 +141,7 @@ test('default filesystem publication never replaces an existing destination', as
 });
 
 test('recovers a published file after the manifest checkpoint was interrupted', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ufd-recover-')); const destination = join(dir, 'image.img');
+  const dir = await mkdtemp(join(process.cwd(), '.ufd-recover-')); const destination = join(dir, 'image.img');
   const mediaUrl = 'https://example.test/recover'; const sourceKey = createHash('sha256').update(mediaUrl).digest('hex').slice(0, 20);
   try {
     await writeFile(destination, png);
@@ -158,7 +157,7 @@ test('recovers a published file after the manifest checkpoint was interrupted', 
 });
 
 test('recovers the verified part file when interruption happened between completion and publish links', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'ufd-part-recover-')); const destination = join(dir, 'image.img');
+  const dir = await mkdtemp(join(process.cwd(), '.ufd-part-recover-')); const destination = join(dir, 'image.img');
   const mediaUrl = 'https://example.test/part-recover'; const sourceKey = createHash('sha256').update(mediaUrl).digest('hex').slice(0, 20);
   const temp = join(dir, `.${sourceKey}-image.img.part`); const acquisition = { license: 'CC BY 4.0', creator: 'Original author' };
   try {

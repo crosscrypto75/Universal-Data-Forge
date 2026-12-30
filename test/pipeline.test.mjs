@@ -234,3 +234,24 @@ test('search shares the 50-image budget across taxa and rejects descendant recor
   assert.equal(rows.length, 50);
   assert.equal(new Set(rows.map(row => row.taxonKey)).size, GBIF_TAXA.length);
 });
+test('verifies saved image files before reporting them as complete', async () => {
+  const saved = { photoId: 'cached', sourceUrl: 'https://source.test/1', mediaUrl: 'https://image.test/1', license: 'CC BY 4.0', eligibility: 'eligible', download: { path: 'old.jpg', bytes: 12, sha256: 'a'.repeat(64) } };
+  let recovered = 0, downloaded = 0;
+  const manifest = await collect({ search: async () => [{ ...saved }] }, {
+    limit: 1,
+    previousManifest: { records: [saved] },
+    recoverRecord: async () => { recovered++; return null; },
+    downloadRecord: async () => { downloaded++; return { path: 'new.jpg', bytes: 13, sha256: 'b'.repeat(64) }; },
+  });
+  assert.equal(recovered, 1);
+  assert.equal(downloaded, 1);
+  assert.equal(manifest.records[0].download.path, 'new.jpg');
+  assert.equal(manifest.records[0].downloadError, undefined);
+});
+
+test('times out a stalled GBIF request', async () => {
+  const connector = new GbifOccurrenceConnector({ minIntervalMs: 0, requestTimeoutMs: 10, fetchImpl: (_url, { signal }) => new Promise((_resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }) });
+  await assert.rejects(connector.search({ taxa: [GBIF_TAXA[0]], limit: 1 }), error => error?.name === 'AbortError');
+});
