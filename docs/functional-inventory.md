@@ -51,3 +51,14 @@ A simulated DOM against the live Node server searched both public services for l
 | Connection check, Code selector routing, public repository lookup | Verified via HTTP API | Live connection check and lookup of sindresorhus/p-limit. GitHub advertises Code only. Browser interaction remains unverified. |
 | License review, selection and disk download | Verified via HTTP API | Selected benchmark.js under MIT. Verified 7,741 bytes on disk, SHA-256 ff4678a088f186a55d63ab51f14f02408f5f26480e5493f02385d38b55586647 and the repository revision in the acquisition manifest. |
 | Repository keyword search | Implemented | Inspects up to three public repositories and supported files at their root or directly inside src/. |
+
+## Hugging Face
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Public connection check and repository lookup | Verified via HTTP API | Live model and dataset queries. Safetensors, CSV and SPDX license filters used in the live request. Keyword, task and architecture filters await live verification. |
+| Model reference and restart | Verified via HTTP API | Referenced hf-internal-testing/tiny-random-bert at the returned revision. The service refused to download its weights because the license was unknown. Reference survived restart. |
+| Select, download and register dataset | Verified via HTTP API | Acquired fka/awesome-chatgpt-prompts/prompts.csv under CC0. Verified all 12,473,638 bytes and upstream SHA-256 after restart, along with acquisition revision and dataset membership. |
+| Model downloads, private access and large download confirmation | Implemented | Public model file listing verified. Private repos require a scoped read token in UFD_HF_TOKEN. No private or large download was used in the live check. Native browser flow remains unverified. |
+
+Model compatibility is inferred conservatively. GGUF is listed for inference, other artifacts and repository references have unknown compatibility. UFD does not assert trainability from tags or file extensions alone. No model or dataset code is executed. The catalog currently lists at most five matching repositories and review is bounded by the result limit. The existing data root and destination subfolder are used for downloads. Confirmation is required at 100 MiB for the whole selection.

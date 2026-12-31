@@ -72,7 +72,7 @@ function paintProgress(job, percent, state) {
   floatingFill.style.width = percent + '%';
 }
 function setAmbient() {
-  const image = records.find((r) => r.type !== 'code' && r.eligibility === 'eligible' && r.mediaUrl);
+  const image = records.find((r) => !r.extension && r.type !== 'code' && r.eligibility === 'eligible' && r.mediaUrl);
   const value = image
     ? 'url("/api/previews/' +
       encodeURIComponent(image.photoId) +
@@ -84,21 +84,42 @@ function setAmbient() {
 }
 let sourceEnabled = !query;
 let activeSource = 'GBIF';
+const hfKeys = ['task', 'architecture', 'format', 'licenseId'];
+function hfFilters() {
+  return Object.fromEntries(hfKeys.map((key) => [key, $('hf-' + key)?.value.trim() ?? '']));
+}
+function formatBytes(bytes) {
+  return bytes.toLocaleString() + t(' octets', ' bytes');
+}
+function selectedBytes() {
+  return records.reduce((total, record) => total + (selected.has(record.photoId) ? record.size ?? 0 : 0), 0);
+}
 function remoteSource(name) {
   const changed = name !== activeSource;
   activeSource = name;
   sourceEnabled = !!name;
   const bio = name === 'GBIF';
   const code = name === 'GitHub';
+  const hf = name === 'Hugging Face';
+  const filters = $('hf-filters');
+  if (filters) filters.hidden = !hf;
+  if (hf) {
+    const format = $('hf-format');
+    const previous = format.value;
+    const formats = { model: ['gguf', 'safetensors'], structured: ['csv', 'tsv', 'json', 'jsonl', 'parquet'], text: ['txt', 'md', 'rst'] };
+    const choices = formats[$('data-type').value] ?? [];
+    format.replaceChildren(new Option(t('Tous les formats', 'All formats'), ''), ...choices.map((ext) => new Option(ext, ext)));
+    if (choices.includes(previous)) format.value = previous;
+  }
   const license = $('license');
   for (const option of license.options) {
-    option.disabled = code && ['cc0', 'by', 'by-sa'].includes(option.value);
+    option.disabled = (code || hf) && ['cc0', 'by', 'by-sa'].includes(option.value);
     if (option.value === 'eligible')
-      option.textContent = code ? t('Licences permissives', 'Permissive licenses') : 'CC0, CC BY, CC BY-SA';
+      option.textContent = (code || hf) ? t('Licences permissives', 'Permissive licenses') : 'CC0, CC BY, CC BY-SA';
   }
   if (license.selectedOptions[0]?.disabled) license.value = 'eligible';
   $('species-help').hidden = !bio;
-  query.placeholder = code ? t('Ex. lodash/lodash ou utilitaire JavaScript', 'Try lodash/lodash or JavaScript utility') : bio
+  query.placeholder = hf ? t('Nom du dépôt ou mots-clés', 'Repository name or keywords') : code ? t('Ex. lodash/lodash ou utilitaire JavaScript', 'Try lodash/lodash or JavaScript utility') : bio
     ? t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms')
     : t('Ex. phare, architecture, océan', 'Try lighthouse, architecture, ocean');
   $('limit').max = name === 'Openverse' ? 20 : 50;
@@ -127,7 +148,9 @@ function remoteSource(name) {
 function update() {
   searchButton.disabled = jobActive || searchBusy;
   const chosen = [...selected];
-  selectionCount.textContent = chosen.length;
+  selectionCount.textContent = activeSource === 'Hugging Face' && chosen.length
+    ? chosen.length + ' · ' + formatBytes(selectedBytes()) : chosen.length;
+  if ($('hf-filters')) $('hf-filters').disabled = searchBusy || jobActive;
   downloadButton.disabled = jobActive || searchBusy || chosen.length === 0;
   if (all) {
     const available = records.filter((r) => r.mediaUrl && r.eligibility === 'eligible');
@@ -169,7 +192,9 @@ function render() {
       media.className = 'photo-media';
       card.append(media);
       const safe = r.eligibility === 'eligible' && r.mediaUrl;
-      if (r.type === 'code') {
+      if (r.source === 'Hugging Face') {
+        media.textContent = r.extension ? '.' + r.extension + ' · ' + formatBytes(r.size) : t('Référence distante', 'Remote reference');
+      } else if (r.type === 'code') {
         media.textContent = '.' + r.extension + ' - ' + r.size + ' B';
       } else if (safe) {
         const image = document.createElement('img');
@@ -217,7 +242,7 @@ function render() {
       meta.textContent =
         (r.license || t('Licence en attente', 'License pending')) +
         ' · ' +
-        (r.type === 'image' || r.type === 'code'
+        (r.type === 'image' || r.type === 'code' || r.source === 'Hugging Face'
           ? r.source
           : t('Identification non vérifiée', 'Unverified identification'));
       body.append(name, meta);
@@ -225,6 +250,34 @@ function render() {
       author.className = 'photo-meta';
       author.textContent = r.creator ?? r.author ?? t('Auteur inconnu', 'Unknown author');
       body.append(author);
+      if (r.source === 'Hugging Face') {
+        const details = document.createElement('div');
+        details.className = 'photo-meta';
+        details.textContent = [r.task, ...r.architectures, r.revision, r.updated,
+          formatBytes(r.totalSize), r.type === 'model' ? (r.compatibility === 'inference'
+            ? t('Inférence', 'Inference') : t('Compatibilité inconnue', 'Compatibility unknown')) : ''].filter(Boolean).join(' · ');
+        body.append(details);
+        if (r.type === 'model') {
+          const reference = document.createElement('button');
+          reference.type = 'button';
+          reference.textContent = t('Référencer le modèle', 'Reference model');
+          reference.onclick = async () => {
+            reference.disabled = true;
+            try {
+              const response = await fetch('/api/models/reference', {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ searchId, photoId: r.photoId }),
+              });
+              if (!response.ok) throw Error((await response.json()).error);
+              reference.textContent = t('Modèle r?f?renc?', 'Model referenced');
+            } catch (error) {
+              statusEl.textContent = error.message;
+              reference.disabled = false;
+            }
+          };
+          body.append(reference);
+        }
+      }
       if (r.type === 'code' && r.licenseUrl) {
         const licenseLink = document.createElement('a');
         licenseLink.href = r.licenseUrl;
@@ -317,7 +370,8 @@ searchButton.onclick = () => runSearch();
 async function runSearch(taxonKey) {
   if (searchButton.disabled || jobActive || searchBusy) return;
   if ($('limit') && !$('limit').reportValidity()) return;
-  if (activeSource !== 'GBIF' && !query.value.trim()) {
+  if (activeSource !== 'GBIF' && !query.value.trim() &&
+      !(activeSource === 'Hugging Face' && Object.values(hfFilters()).some(Boolean))) {
     statusEl.textContent = t('Saisissez des mots-clés.', 'Enter keywords.');
     query.focus();
     return;
@@ -344,6 +398,7 @@ async function runSearch(taxonKey) {
           license: $('license')?.value,
           limit: Number($('limit')?.value ?? 50),
           source: activeSource,
+          ...(activeSource === 'Hugging Face' ? { filters: hfFilters() } : {}),
           type: $('data-type')?.value || 'image',
         }),
       }),
@@ -438,6 +493,12 @@ downloadButton.onclick = async () => {
   if (jobActive || searchBusy) return;
   const photoIds = [...selected];
   if (photoIds.length === 0) return;
+  const bytes = selectedBytes();
+  let confirmedBytes;
+  if (activeSource === 'Hugging Face' && bytes >= 100 * 1024 * 1024) {
+    if (!window.confirm(t('Confirmer le téléchargement de ', 'Confirm download of ') + formatBytes(bytes) + '?')) return;
+    confirmedBytes = bytes;
+  }
   jobActive = true;
   update();
   jobDetails.hidden = true;
@@ -451,7 +512,7 @@ downloadButton.onclick = async () => {
     const r = await fetch('/api/downloads', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ searchId, photoIds, folder: folder?.value.trim() }),
+        body: JSON.stringify({ searchId, photoIds, confirmedBytes, folder: folder?.value.trim() }),
       }),
       data = await r.json();
     if (!r.ok) throw Error(data.error);

@@ -1,6 +1,7 @@
 import { localConnector } from './connectors/local.mjs';
 import { descriptors } from './collection/types.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
+import { largeDownload } from './connectors/hugging-face.mjs';
 import { maxCodeBytes } from './connectors/github.mjs';
 import { registryFor } from './connectors/registry.mjs';
 import { datasetRoot, workspace, manifest, InputError } from './workspace.mjs';
@@ -58,7 +59,7 @@ async function body(req) {
 }
 const nameFor = (record) =>
   createHash('sha256').update(String(record.photoId)).digest('hex').slice(0, 40) +
-  (record.type === 'code' ? '.' + record.extension : '.img');
+  (record.extension ? '.' + record.extension : '.img');
 
 export function createUfdServer({
   fetchImpl,
@@ -171,6 +172,14 @@ export function createUfdServer({
         res.end(html);
         return;
       }
+      if (req.method === 'POST' && url.pathname === '/api/models/reference') {
+        const { searchId, photoId } = await body(req);
+        const search = searches.get(searchId);
+        const record = search?.records.find((item) => item.photoId === photoId);
+        if (search?.source !== 'Hugging Face' || record?.type !== 'model' || !(await catalog.enabled(search.source)))
+          throw new InputError('Select a reviewed Hugging Face model');
+        return json(res, 201, await catalog.referenceModel(record));
+      }
       if (req.method === 'POST' && url.pathname === '/api/search') {
         const input = await body(req),
           limit = input.limit ?? MAX;
@@ -188,9 +197,21 @@ export function createUfdServer({
         )
           return json(res, 400, { error: 'Invalid search options' });
         const { client: provider, search: searchSource } = registry.get(source);
-        const acceptLicense = (value) => type === 'code'
-          ? classifyRecordLicense({ source, type, license: value }) === 'eligible'
-          : accepts(license, value);
+        const filters = {};
+        if (source === 'Hugging Face') {
+          for (const key of ['task', 'architecture', 'format', 'licenseId']) {
+            const value = input.filters?.[key] ?? '';
+            if (typeof value !== 'string' || !/^[a-zA-Z0-9_.-]{0,80}$/.test(value.trim()))
+              throw new InputError('Invalid Hugging Face filter');
+            filters[key] = value.trim();
+          }
+        }
+        const acceptLicense = (value) => {
+          if (type === 'code') return classifyRecordLicense({ source, type, license: value }) === 'eligible';
+          if (source === 'Hugging Face' && license === 'eligible')
+            return classifyRecordLicense({ source, type, license: value }) === 'eligible';
+          return accepts(license, value);
+        };
         const prior = jobQueue;
         let release;
         jobQueue = new Promise((resolve) => {
@@ -201,7 +222,7 @@ export function createUfdServer({
           if (!(await catalog.enabled(source))) throw new InputError('Source disabled');
           const result = await searchSource(
             query,
-            { limit, acceptLicense, license },
+            { limit, acceptLicense, license, type, filters },
             input.taxonKey,
           );
           if (result.choices) return json(res, 200, { choices: result.choices });
@@ -215,6 +236,7 @@ export function createUfdServer({
             sample: !query.trim(),
             source,
             type,
+            filters,
             license,
             limit,
             count: records.length,
@@ -224,6 +246,7 @@ export function createUfdServer({
             source,
             provider,
             type,
+            filters,
             query: query.trim() || taxa.join(' · '),
             sample: !query.trim(),
             limit,
@@ -258,7 +281,7 @@ export function createUfdServer({
         const record = (search?.records ?? []).find((item) => item.photoId === photoId);
         if (
           !record ||
-          record.type === 'code' ||
+          !registry.get(search.source)?.operations.includes('preview') ||
           !(await catalog.enabled(search.source)) ||
           classifyRecordLicense(record) !== 'eligible'
         )
@@ -331,7 +354,7 @@ export function createUfdServer({
         )
           return json(res, 400, { error: 'photoIds must contain 1 to 50 unique searched records' });
         const selected = ids.map((id) => searchRecords?.find((r) => r.photoId === id));
-        if (selected.some((r) => !r || classifyRecordLicense(r) !== 'eligible'))
+        if (selected.some((r) => !r?.mediaUrl || classifyRecordLicense(r) !== 'eligible'))
           return json(res, 400, {
             error:
               'Every selected record must belong to this reviewed search and have eligible rights',
@@ -347,6 +370,9 @@ export function createUfdServer({
             error:
               'License changed since this search; run a new search and review the current license',
           });
+        const totalSize = selected.reduce((total, record) => total + (record.size ?? 0), 0);
+        if (search.source === 'Hugging Face' && totalSize >= largeDownload && input.confirmedBytes !== totalSize)
+          return json(res, 409, { error: 'Large download requires confirmation', totalSize });
         const folder = input.folder ?? '';
         const root = await datasetRoot(dataDir, folder);
         const id = randomUUID(),
@@ -361,6 +387,7 @@ export function createUfdServer({
             queued: true,
             source: search.source,
             type: search.type,
+            filters: search.filters,
             started: new Date().toISOString(),
             status: 'running',
             total: selected.length,
@@ -469,7 +496,7 @@ export function createUfdServer({
                 const result = await download(record, {
                   destination: join(root, 'downloads', nameFor(record)),
                   fetchImpl: (url, options) =>
-                    provider.rateLimitedFetch(url, options, (currentUrl, request) => {
+                    (provider.fetchFile ?? provider.rateLimitedFetch).call(provider, url, options, (currentUrl, request) => {
                       if (request.redirected)
                         throw new Error(
                           'download source redirected; refusing unverifiable attribution',
@@ -480,7 +507,8 @@ export function createUfdServer({
                           'record license is unknown or pending and cannot be downloaded',
                         );
                     }),
-                  ...(record.type === 'code' ? { maxBytes: maxCodeBytes } : {}),
+                  ...(record.source === 'Hugging Face' ? { maxBytes: record.size } :
+                    record.type === 'code' ? { maxBytes: maxCodeBytes } : {}),
                   deduper,
                 });
                 return result;

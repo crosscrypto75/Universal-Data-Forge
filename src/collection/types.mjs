@@ -112,8 +112,18 @@ export const types = {
   structured: type(
     'Données structurées',
     'Structured data',
-    'json csv tsv jsonl',
-    async (path, ext) => {
+    'json csv tsv jsonl parquet',
+    async (path, ext, size) => {
+      if (ext === 'parquet') {
+        const file = await open(path, 'r');
+        try {
+          const tail = Buffer.alloc(8);
+          requireFormat(size >= 12 && (await header(path)).subarray(0, 4).toString() === 'PAR1');
+          const { bytesRead } = await file.read(tail, 0, 8, size - 8);
+          requireFormat(bytesRead === 8 && tail.subarray(4).toString() === 'PAR1' && tail.readUInt32LE() <= size - 12);
+          return { format: 'parquet' };
+        } finally { await file.close(); }
+      }
       const value = await text(path);
       if (ext === 'json') {
         const data = JSON.parse(value);

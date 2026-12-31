@@ -133,6 +133,7 @@ export class HttpSourceConnector extends SourceConnector {
   async rateLimitedFetch(url, options = {}, beforeFetch) {
     const request = this.requestQueue.then(async () => {
       let currentUrl = new URL(url);
+      const headers = Object.fromEntries(new Headers(options.headers));
       for (let redirects = 0; redirects <= 10; redirects++) {
         const remaining = (this.cooldowns.get(currentUrl.origin) ?? 0) - Date.now();
         if (remaining > 0)
@@ -152,7 +153,7 @@ export class HttpSourceConnector extends SourceConnector {
             headers: {
               'user-agent':
                 'UniversalDataForge/1.0 (+https://github.com/crosscrypto75/Universal-Data-Forge)',
-              ...options.headers,
+              ...headers,
             },
             redirect: 'manual',
             signal: options.signal ?? controller.signal,
@@ -177,7 +178,9 @@ export class HttpSourceConnector extends SourceConnector {
           if (timer) clearTimeout(timer);
           await response.body?.cancel().catch(() => {});
           if (redirects === 10) throw new Error('too many redirects');
-          currentUrl = new URL(response.headers.get('location'), currentUrl);
+          const nextUrl = new URL(response.headers.get('location'), currentUrl);
+          if (nextUrl.origin !== currentUrl.origin) delete headers.authorization;
+          currentUrl = nextUrl;
           if (!['http:', 'https:'].includes(currentUrl.protocol))
             throw new Error('unsupported redirect protocol');
           continue;

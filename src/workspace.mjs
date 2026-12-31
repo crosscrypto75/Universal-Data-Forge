@@ -86,6 +86,7 @@ export function workspace(dir, registry, persist = true) {
     await queue;
     const current = await load();
     const datasets = structuredClone(current.datasets);
+    const modelFiles = [];
     const entries = (await optional(() => readdir(dir, { withFileTypes: true }))) ?? [];
     const folders = [
       '',
@@ -107,12 +108,17 @@ export function workspace(dir, registry, persist = true) {
       item.localTypes = [
         ...new Set(data.records.filter((r) => r.source === 'Local').map((r) => r.type)),
       ];
+      for (const record of data.records) {
+        if (record.type === 'model' && record.download?.sha256)
+          modelFiles.push({ ...record, folder });
+      }
       item.count = data.records.length;
       item.downloaded = data.records.filter((r) => r.download?.sha256).length;
     }
     return {
       ...current,
       datasets,
+      models: [...(current.modelReferences ?? []), ...modelFiles],
       sources: [...registry].map(([name, adapter]) => ({
         name,
         available: !!adapter,
@@ -121,6 +127,17 @@ export function workspace(dir, registry, persist = true) {
         enabled: !!adapter && !current.disabled.includes(name),
       })),
     };
+  }
+  async function referenceModel(record) {
+    const { repository, revision, sourceUrl, creator, license, task, architectures, private: restricted } = record;
+    const reference = { repository, revision, sourceUrl, creator, license, task, architectures,
+      private: restricted, source: 'Hugging Face', compatibility: 'unknown', reference: true };
+    await change((state) => {
+      state.modelReferences ??= [];
+      if (!state.modelReferences.some((item) => item.repository === repository && item.revision === revision))
+        state.modelReferences.push(reference);
+    });
+    return reference;
   }
   async function command(input) {
     const { action, folder, project = '', name, id } = input;
@@ -173,6 +190,7 @@ export function workspace(dir, registry, persist = true) {
   return {
     command,
     snapshot,
+    referenceModel,
     enabled: async (name) => !!registry.get(name) && !(await load()).disabled.includes(name),
     remember: (entry) =>
       change((s) => {

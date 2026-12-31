@@ -98,6 +98,7 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
   if (!recoverOnly && classifyRecordLicense(record) !== 'eligible') throw new Error('record license is not eligible for download');
   if (!destination) throw new TypeError('destination is required');
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 1) throw new RangeError('maxBytes must be positive');
+  const typed = Boolean(record.extension && types[record.type]);
   const sourceKey = createHash('sha256').update(record.mediaUrl).digest('hex').slice(0, 20);
   const temp = join(dirname(destination), `.${sourceKey}-${basename(destination)}.part`);
   const metadataPath = `${temp}.json`;
@@ -166,6 +167,7 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
     await removePartial();
   }
   if (offset > maxBytes) { await removePartial(); offset = 0; }
+  if (offset && record.source === 'Hugging Face') { await removePartial(); offset = 0; }
   const headers = offset ? { range: `bytes=${offset}-` } : {};
   let response = await fetchImpl(record.mediaUrl, { headers });
   if (offset && response.status === 416) {
@@ -199,7 +201,7 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
   }
   const etag = response.headers?.get?.('etag') ?? null;
   const responseUrl = response.url || record.mediaUrl;
-  if (fs.writeFile && etag && !etag.startsWith('W/')) await fs.writeFile(metadataPath, JSON.stringify({ etag, url: responseUrl }), { encoding: 'utf8', flag: 'w' });
+  if (record.source !== 'Hugging Face' && fs.writeFile && etag && !etag.startsWith('W/')) await fs.writeFile(metadataPath, JSON.stringify({ etag, url: responseUrl }), { encoding: 'utf8', flag: 'w' });
   else await fs.unlink(metadataPath).catch(() => {});
   const hash = createHash('sha256'); let total = offset;
   const prefix = [];
@@ -207,7 +209,7 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
   let received = 0;
   let completionCreated = false;
   let published = false;
-  const meter = new Transform({ transform(chunk, _enc, cb) { total += chunk.length; received += chunk.length; if (total > maxBytes) return cb(new Error('maximum download size exceeded')); if (expectedRangeEnd !== null && received > expectedRangeEnd - offset + 1) return cb(new Error('response exceeded its declared byte range')); if (prefix.reduce((n, b) => n + b.length, 0) < 12) prefix.push(Buffer.from(chunk).subarray(0, 12 - prefix.reduce((n, b) => n + b.length, 0))); hash.update(chunk); cb(null, chunk); }, flush(cb) { if (record.type === 'code') return cb(); const head = Buffer.concat(prefix); const jpeg = head[0] === 255 && head[1] === 216 && head[2] === 255; const png = Buffer.from([137,80,78,71,13,10,26,10]).every((v,i) => head[i] === v); const gif = head.subarray(0,6).toString('ascii').match(/^GIF8[79]a$/); const webp = head.subarray(0,4).toString('ascii') === 'RIFF' && head.subarray(8,12).toString('ascii') === 'WEBP'; const tiff = (head[0] === 73 && head[1] === 73 && head[2] === 42 && head[3] === 0) || (head[0] === 77 && head[1] === 77 && head[2] === 0 && head[3] === 42); if (!jpeg && !png && !gif && !webp && !tiff) return cb(new Error('downloaded content is not a recognized image')); cb(); } });
+  const meter = new Transform({ transform(chunk, _enc, cb) { total += chunk.length; received += chunk.length; if (total > maxBytes) return cb(new Error('maximum download size exceeded')); if (expectedRangeEnd !== null && received > expectedRangeEnd - offset + 1) return cb(new Error('response exceeded its declared byte range')); if (prefix.reduce((n, b) => n + b.length, 0) < 12) prefix.push(Buffer.from(chunk).subarray(0, 12 - prefix.reduce((n, b) => n + b.length, 0))); hash.update(chunk); cb(null, chunk); }, flush(cb) { if (typed) return cb(); const head = Buffer.concat(prefix); const jpeg = head[0] === 255 && head[1] === 216 && head[2] === 255; const png = Buffer.from([137,80,78,71,13,10,26,10]).every((v,i) => head[i] === v); const gif = head.subarray(0,6).toString('ascii').match(/^GIF8[79]a$/); const webp = head.subarray(0,4).toString('ascii') === 'RIFF' && head.subarray(8,12).toString('ascii') === 'WEBP'; const tiff = (head[0] === 73 && head[1] === 73 && head[2] === 42 && head[3] === 0) || (head[0] === 77 && head[1] === 77 && head[2] === 0 && head[3] === 42); if (!jpeg && !png && !gif && !webp && !tiff) return cb(new Error('downloaded content is not a recognized image')); cb(); } });
   try {
     await pipeline(response.body, meter, createStream(temp, { flags: offset ? 'a' : 'wx' }));
     if (expectedTotal !== null) {
@@ -215,23 +217,29 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
       if (received > rangeLength || total > expectedTotal) { await removePartial(); throw new Error('resumed image exceeded its declared range'); }
       if (received < rangeLength || total < expectedTotal) throw new Error('resumed image remains incomplete; valid progress was retained');
     }
-    if (record.type === 'code') {
+    const digest = hash.digest('hex');
+    if (typed) {
       try {
-        await types.code.inspect(temp, record.extension);
-        const bytes = await fs.readFile(temp);
-        const blob = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
-        const text = bytes.toString('utf8');
-        const claims = [...text.matchAll(/SPDX-License-Identifier:\s*([^\r\n*]+)/gi)];
-        if (bytes.length !== record.size || blob !== record.blobSha ||
-            text.startsWith('version https://git-lfs.github.com/spec/v1') ||
-            claims.some((claim) => claim[1].trim() !== record.license))
-          throw new Error('GitHub file does not match the reviewed blob or declared license');
+        if (!types[record.type].extensions.includes(record.extension) || total !== record.size)
+          throw new Error('File format or size differs from the reviewed metadata');
+        await types[record.type].inspect(temp, record.extension, total);
+        if (record.expectedSha256 && digest !== record.expectedSha256)
+          throw new Error('Downloaded SHA-256 differs from the reviewed checksum');
+        if (!record.expectedSha256 && record.blobSha) {
+          const bytes = await fs.readFile(temp);
+          const blob = createHash('sha1').update('blob ' + bytes.length + '\0').update(bytes).digest('hex');
+          if (blob !== record.blobSha) throw new Error('Downloaded blob does not match the reviewed revision');
+          if (record.type === 'code') {
+            const claims = [...bytes.toString('utf8').matchAll(/SPDX-License-Identifier:\s*([^\r\n*]+)/gi)];
+            if (claims.some((claim) => claim[1].trim() !== record.license))
+              throw new Error('File SPDX declaration conflicts with the reviewed license');
+          }
+        }
       } catch (error) {
         await removePartial();
         throw error;
       }
     }
-    const digest = hash.digest('hex');
     const duplicate = deduper?.find(digest);
     if (duplicate) {
       await fs.unlink(temp).catch(() => {});

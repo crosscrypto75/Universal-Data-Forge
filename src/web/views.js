@@ -223,6 +223,8 @@ if (query) {
       folder.oninput();
     }
     localUI.choose(entry.type ?? 'image', entry.source);
+    if (entry.source === 'Hugging Face')
+      for (const key of hfKeys) $('hf-' + key).value = entry.filters?.[key] ?? '';
     update();
     location.hash = 'home';
     searchButton.click();
@@ -332,6 +334,16 @@ if (query) {
           localUI.busy,
         );
       if (d.count !== undefined) {
+        const collected = el('div');
+        collected.hidden = true;
+        button(block, t('Fichiers collectés', 'Collected files'), async () => {
+          if (!collected.hidden) { collected.hidden = true; return; }
+          const manifest = await api('manifest?folder=' + encodeURIComponent(d.folder));
+          collected.replaceChildren(...manifest.records.filter((item) => item.download?.sha256)
+            .map((item) => el('p', [item.title ?? item.filename ?? item.photoId, item.license, item.download.path].filter(Boolean).join(' · '))));
+          collected.hidden = false;
+        });
+        block.append(collected);
         const link = el('a', t('Exporter le manifeste', 'Export manifest'));
         link.href = '/api/manifest?folder=' + encodeURIComponent(d.folder);
         link.download = 'manifest.json';
@@ -437,7 +449,24 @@ if (query) {
     if (localUI.busy || jobActive || list.some((j) => j.status === 'running'))
       timer = setTimeout(show, 1000);
   }
-  const views = { collection, connectors, preferences, datasets, history: historyView, projects };
+  function models() {
+    if (!model.models?.length) row(t('Aucun modèle enregistré', 'No saved models'),
+      t('Référencez ou téléchargez un modèle depuis Hugging Face.', 'Reference or download a model from Hugging Face.'));
+    for (const item of model.models ?? []) {
+      const block = row(item.title ?? item.repository ?? item.filename,
+        [item.source, item.license, item.revision, item.reference ? t('Référence distante', 'Remote reference') : item.download?.path,
+          item.compatibility === 'inference' ? t('Inférence', 'Inference') : t('Compatibilité inconnue', 'Compatibility unknown')]
+          .filter(Boolean).join(' · '));
+      if (item.sourceUrl) {
+        const link = el('a', t('Page source', 'Source page'));
+        link.href = item.sourceUrl;
+        link.rel = 'noopener noreferrer';
+        link.target = '_blank';
+        block.append(link);
+      }
+    }
+  }
+  const views = { collection, connectors, preferences, datasets, models, history: historyView, projects };
   function show() {
     clearTimeout(timer);
     const version = ++revision;
