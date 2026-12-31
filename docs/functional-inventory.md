@@ -43,3 +43,11 @@ Later batches can add sources independently. Candidate families are iNaturalist 
 Wikimedia Commons and Openverse now support image queries, source toggles, connection checks, licensing, previews, selection, downloads and provenance. Local and GBIF keep their existing roles. Audio and video remain local imports only. The results below supersede the earlier remote source inventory.
 
 A simulated DOM against the live Node server searched both public services for lighthouse, selected a result, loaded the preview and verified the downloaded SHA-256 against the acquisition. Commons returned a CC BY-SA 4.0 image of 8,770,678 bytes. Openverse returned a CC BY 2.0 image of 163,216 bytes. Native visual review remains open. See test/media.test.mjs for provider errors, rights conflicts and disabled-source behavior.
+
+## GitHub source code
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Connection check, Code selector routing, public repository lookup | Verified via HTTP API | Live connection check and lookup of sindresorhus/p-limit. GitHub advertises Code only. Browser interaction remains unverified. |
+| License review, selection and disk download | Verified via HTTP API | Selected benchmark.js under MIT. Verified 7,741 bytes on disk, SHA-256 ff4678a088f186a55d63ab51f14f02408f5f26480e5493f02385d38b55586647 and the repository revision in the acquisition manifest. |
+| Repository keyword search | Implemented | Inspects up to three public repositories and supported files at their root or directly inside src/. |

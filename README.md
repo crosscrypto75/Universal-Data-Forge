@@ -16,6 +16,12 @@ On Home, choose Images and select Wikimedia Commons or Openverse. Enter keywords
 
 Only CC0, CC BY or CC BY-SA records with matching license evidence qualify. Regional or ambiguous terms, missing attribution for BY licenses and reported Commons restrictions stay pending. Check each original source page before reuse. UFD records the source, creator and license with the acquisition. Previews are capped at 10 MB and downloads at 20 MiB. A failed preview does not grant rights.
 
+## GitHub source files
+
+Choose Source code and GitHub on Home. Enter a public repository as owner/repository, such as sindresorhus/p-limit, or search repository keywords. Keyword searches inspect up to three repositories. UFD lists supported files at the repository root and directly inside src/, with a 256 KiB limit per file. The search does not require an account. GitHub may limit anonymous requests.
+
+Review the file and the repository license at the selected commit before collection. UFD accepts MIT, ISC, BSD-2-Clause, BSD-3-Clause and Apache-2.0 declarations and rejects contradictory SPDX declarations in the downloaded file. Downloaded UTF-8 source stays on disk and is never executed. The manifest records the repository page, license link, revision, blob ID and file hash.
+
 ## Local files and folders
 
 On Home, choose a data type and the Local source. Select a dataset folder, filter by format, pick files or a folder and review the list. Confirm private-use permission and import. The folder picker depends on browser support. A batch accepts up to 500 compatible files of the selected type. Search by filename, extension and dataset. Use Datasets to reopen imported files or export the manifest. File search stays local and is separate from GBIF search history.

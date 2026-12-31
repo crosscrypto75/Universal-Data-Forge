@@ -1,3 +1,4 @@
+import { githubAdapter } from './github.mjs';
 import { mediaAdapter } from './media.mjs';
 import { descriptors } from '../collection/types.mjs';
 import { GBIF_TAXA } from './gbif.mjs';
@@ -64,6 +65,7 @@ export function registryFor(gbif, local, fetchImpl) {
       },
     ],
     ['iNaturalist', null],
+    ['GitHub', githubAdapter(fetchImpl)],
     ['Wikimedia Commons', mediaAdapter('Wikimedia Commons', fetchImpl)],
     ['Openverse', mediaAdapter('Openverse', fetchImpl)],
   ]);

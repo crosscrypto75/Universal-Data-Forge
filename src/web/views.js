@@ -222,7 +222,7 @@ if (query) {
       folder.value = entry.folder;
       folder.oninput();
     }
-    localUI.choose('image', entry.source);
+    localUI.choose(entry.type ?? 'image', entry.source);
     update();
     location.hash = 'home';
     searchButton.click();

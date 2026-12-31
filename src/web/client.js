@@ -72,7 +72,7 @@ function paintProgress(job, percent, state) {
   floatingFill.style.width = percent + '%';
 }
 function setAmbient() {
-  const image = records.find((r) => r.eligibility === 'eligible' && r.mediaUrl);
+  const image = records.find((r) => r.type !== 'code' && r.eligibility === 'eligible' && r.mediaUrl);
   const value = image
     ? 'url("/api/previews/' +
       encodeURIComponent(image.photoId) +
@@ -89,8 +89,16 @@ function remoteSource(name) {
   activeSource = name;
   sourceEnabled = !!name;
   const bio = name === 'GBIF';
+  const code = name === 'GitHub';
+  const license = $('license');
+  for (const option of license.options) {
+    option.disabled = code && ['cc0', 'by', 'by-sa'].includes(option.value);
+    if (option.value === 'eligible')
+      option.textContent = code ? t('Licences permissives', 'Permissive licenses') : 'CC0, CC BY, CC BY-SA';
+  }
+  if (license.selectedOptions[0]?.disabled) license.value = 'eligible';
   $('species-help').hidden = !bio;
-  query.placeholder = bio
+  query.placeholder = code ? t('Ex. lodash/lodash ou utilitaire JavaScript', 'Try lodash/lodash or JavaScript utility') : bio
     ? t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms')
     : t('Ex. phare, architecture, océan', 'Try lighthouse, architecture, ocean');
   $('limit').max = name === 'Openverse' ? 20 : 50;
@@ -161,7 +169,9 @@ function render() {
       media.className = 'photo-media';
       card.append(media);
       const safe = r.eligibility === 'eligible' && r.mediaUrl;
-      if (safe) {
+      if (r.type === 'code') {
+        media.textContent = '.' + r.extension + ' - ' + r.size + ' B';
+      } else if (safe) {
         const image = document.createElement('img');
         image.src =
           '/api/previews/' +
@@ -207,7 +217,7 @@ function render() {
       meta.textContent =
         (r.license || t('Licence en attente', 'License pending')) +
         ' · ' +
-        (r.type === 'image'
+        (r.type === 'image' || r.type === 'code'
           ? r.source
           : t('Identification non vérifiée', 'Unverified identification'));
       body.append(name, meta);
@@ -215,6 +225,14 @@ function render() {
       author.className = 'photo-meta';
       author.textContent = r.creator ?? r.author ?? t('Auteur inconnu', 'Unknown author');
       body.append(author);
+      if (r.type === 'code' && r.licenseUrl) {
+        const licenseLink = document.createElement('a');
+        licenseLink.href = r.licenseUrl;
+        licenseLink.target = '_blank';
+        licenseLink.rel = 'noopener noreferrer';
+        licenseLink.textContent = t('Consulter la licence', 'View license');
+        body.append(licenseLink);
+      }
       if (r.occurrenceId || r.sourceUrl) {
         const link = document.createElement('a');
         link.href = !r.occurrenceId
@@ -326,7 +344,7 @@ async function runSearch(taxonKey) {
           license: $('license')?.value,
           limit: Number($('limit')?.value ?? 50),
           source: activeSource,
-          type: 'image',
+          type: $('data-type')?.value || 'image',
         }),
       }),
       data = await r.json();

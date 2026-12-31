@@ -1,5 +1,7 @@
 import { localConnector } from './connectors/local.mjs';
 import { descriptors } from './collection/types.mjs';
+import { classifyRecordLicense } from './collection/rights.mjs';
+import { maxCodeBytes } from './connectors/github.mjs';
 import { registryFor } from './connectors/registry.mjs';
 import { datasetRoot, workspace, manifest, InputError } from './workspace.mjs';
 import { createServer } from 'node:http';
@@ -54,7 +56,9 @@ async function body(req) {
     throw new InputError('Expected object');
   return value;
 }
-const nameFor = (id) => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 40)}.img`;
+const nameFor = (record) =>
+  createHash('sha256').update(String(record.photoId)).digest('hex').slice(0, 40) +
+  (record.type === 'code' ? '.' + record.extension : '.img');
 
 export function createUfdServer({
   fetchImpl,
@@ -180,11 +184,13 @@ export function createUfdServer({
           !(await catalog.enabled(source)) ||
           !registry.get(source)?.search ||
           !registry.get(source).types.includes(type) ||
-          type !== 'image'
+          (type === 'code' && !['all', 'eligible'].includes(license))
         )
           return json(res, 400, { error: 'Invalid search options' });
         const { client: provider, search: searchSource } = registry.get(source);
-        const acceptLicense = (value) => accepts(license, value);
+        const acceptLicense = (value) => type === 'code'
+          ? classifyRecordLicense({ source, type, license: value }) === 'eligible'
+          : accepts(license, value);
         const prior = jobQueue;
         let release;
         jobQueue = new Promise((resolve) => {
@@ -208,6 +214,7 @@ export function createUfdServer({
             query: query.trim() || taxa.join(' · '),
             sample: !query.trim(),
             source,
+            type,
             license,
             limit,
             count: records.length,
@@ -216,6 +223,7 @@ export function createUfdServer({
             records,
             source,
             provider,
+            type,
             query: query.trim() || taxa.join(' · '),
             sample: !query.trim(),
             limit,
@@ -227,7 +235,7 @@ export function createUfdServer({
             records: records
               .filter((r) => acceptLicense(r.license))
               .slice(0, limit)
-              .map((r) => ({ ...r, eligibility: classifyLicense(r.license) })),
+              .map((r) => ({ ...r, eligibility: classifyRecordLicense(r) })),
             source,
             warning: result.warning,
             maximum: source === 'Openverse' ? 20 : MAX,
@@ -250,8 +258,9 @@ export function createUfdServer({
         const record = (search?.records ?? []).find((item) => item.photoId === photoId);
         if (
           !record ||
+          record.type === 'code' ||
           !(await catalog.enabled(search.source)) ||
-          classifyLicense(record.license) !== 'eligible'
+          classifyRecordLicense(record) !== 'eligible'
         )
           return json(res, 404, { error: 'preview is not eligible' });
         const response = await provider.rateLimitedFetch(
@@ -322,7 +331,7 @@ export function createUfdServer({
         )
           return json(res, 400, { error: 'photoIds must contain 1 to 50 unique searched records' });
         const selected = ids.map((id) => searchRecords?.find((r) => r.photoId === id));
-        if (selected.some((r) => !r || classifyLicense(r.license) !== 'eligible'))
+        if (selected.some((r) => !r || classifyRecordLicense(r) !== 'eligible'))
           return json(res, 400, {
             error:
               'Every selected record must belong to this reviewed search and have eligible rights',
@@ -351,6 +360,7 @@ export function createUfdServer({
             stopRequested: false,
             queued: true,
             source: search.source,
+            type: search.type,
             started: new Date().toISOString(),
             status: 'running',
             total: selected.length,
@@ -442,11 +452,11 @@ export function createUfdServer({
                 }
               },
               recoverRecord: (record) =>
-                recover(record, { destination: join(root, 'downloads', nameFor(record.photoId)) }),
+                recover(record, { destination: join(root, 'downloads', nameFor(record)) }),
               downloadRecord: async (record) => {
                 if (
                   !selectedIds.has(record.photoId) ||
-                  classifyLicense(record.license) !== 'eligible'
+                  classifyRecordLicense(record) !== 'eligible'
                 )
                   throw new Error('record license is not eligible for download');
                 await fs.mkdir(join(root, 'downloads'), { recursive: true });
@@ -457,7 +467,7 @@ export function createUfdServer({
                 )
                   throw new Error('record license is not eligible for download');
                 const result = await download(record, {
-                  destination: join(root, 'downloads', nameFor(record.photoId)),
+                  destination: join(root, 'downloads', nameFor(record)),
                   fetchImpl: (url, options) =>
                     provider.rateLimitedFetch(url, options, (currentUrl, request) => {
                       if (request.redirected)
@@ -470,6 +480,7 @@ export function createUfdServer({
                           'record license is unknown or pending and cannot be downloaded',
                         );
                     }),
+                  ...(record.type === 'code' ? { maxBytes: maxCodeBytes } : {}),
                   deduper,
                 });
                 return result;
@@ -478,7 +489,7 @@ export function createUfdServer({
                 job.completed++;
                 job.results.push({
                   photoId: record.photoId,
-                  eligibility: classifyLicense(record.license),
+                  eligibility: classifyRecordLicense(record),
                   download: record.download ?? null,
                   error: record.downloadError ?? null,
                 });
@@ -492,7 +503,7 @@ export function createUfdServer({
               .filter((r) => selectedIds.has(r.photoId))
               .map((r) => ({
                 photoId: r.photoId,
-                eligibility: classifyLicense(r.license),
+                eligibility: classifyRecordLicense(r),
                 download: r.download ?? null,
                 error: r.downloadError ?? null,
               }));

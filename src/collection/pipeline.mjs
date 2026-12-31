@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
-import { classifyLicense } from '../connectors/gbif.mjs';
+import { classifyRecordLicense } from './rights.mjs';
 
 export function createManifest(records = []) { return { schemaVersion: 1, createdAt: new Date().toISOString(), records: records.map(r => ({ ...r })) }; }
 export function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
-function acquisitionSnapshot(record) {
-  return Object.fromEntries(['source', 'title', 'provider', 'attribution', 'creatorUrl', 'license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'].filter(key => record[key] !== undefined).map(key => [key, record[key]]));
+export function acquisitionSnapshot(record) {
+  return Object.fromEntries(['source', 'type', 'revision', 'blobSha', 'licenseUrl', 'title', 'provider', 'attribution', 'creatorUrl', 'license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'].filter(key => record[key] !== undefined).map(key => [key, record[key]]));
 }
 
 /** Eligible records are the only records passed to downloadRecord. */
@@ -33,7 +33,7 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
       record.license = currentRights.license;
       if (currentRights.licenseClaims) record.licenseClaims = currentRights.licenseClaims;
     }
-    record.eligibility = currentRights?.eligibility === 'pending' ? 'pending' : classifyLicense(record.license);
+    record.eligibility = currentRights?.eligibility === 'pending' ? 'pending' : classifyRecordLicense(record);
   }
   for (const record of records) {
     const saved = previous.get(record.photoId);
