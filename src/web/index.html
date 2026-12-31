@@ -6,15 +6,23 @@
 <aside id="sidebar" class="glass">
 <strong><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg> UFD</strong><small>Universal Data Forge</small>
 <nav><a href="#home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 11l10-9 10 9M5 9v12h5v-7h4v7h5V9"/></svg><span data-en="Home">Accueil</span></a><a href="#collection"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v14m-6-6 6 6 6-6M3 16v5h18v-5"/></svg><span data-en="Collection">Collecte</span></a><a href="#connectors"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3v6m6-6v6M6 9h12v3a6 6 0 0 1-12 0zM12 18v4"/></svg><span data-en="Connectors">Connecteurs</span></a><a href="#preferences"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7h6m4 0h10M2 17h11m4 0h5M8 5h4v4H8zM13 15h4v4h-4z"/></svg><span data-en="Settings">Paramètres</span></a><a href="#datasets">Datasets</a><a href="#history"><span data-en="History">Historique</span></a><a href="#projects"><span data-en="Projects">Projets</span></a></nav>
-<small>Club UFD · <span data-en="Coming soon">&Agrave; venir</span></small>
+<details id="planned"><summary data-en="In development">En développement</summary>
+<button disabled data-en="Annotation">Annotation</button>
+<button disabled data-en="Models">Modèles</button>
+<button disabled data-en="Training">Entraînement</button>
+<button disabled data-en="Blind evaluation">Évaluation à l’aveugle</button>
+<button disabled data-en="Model comparison">Comparaison des modèles</button>
+<button disabled data-en="Export">Exportation</button>
+<button disabled>Club UFD</button>
+<small data-en="Coming soon">&Agrave; venir</small></details>
 <footer>● <span data-en="Local mode">Mode local</span><small>Slate Glass · V1</small></footer>
 </aside>
 <main>
 <header><button id="sidebar-toggle" aria-expanded="true" aria-label="Menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 4h20v16H2zM9 4v16"/></svg></button><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg><b>Universal Data Forge</b>
 <button id="theme" aria-pressed="false" aria-label="Mode sombre / Dark mode"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20v20"/></svg></button><button id="lang">EN</button></header>
-<div id="notice" role="status"></div><section id="module" hidden></section><div id="start" class="layout"><section>
+<div id="notice" role="status" aria-live="polite"></div><section id="module" tabindex="-1" hidden></section><div id="start" class="layout"><section>
 <h1><span data-en="What data would you like to collect?">Quelles données souhaitez-vous collecter ?</span></h1>
-<div class="glass bar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6"/></svg><input type="search" id="query" maxlength="250" aria-label="Recherche GBIF / GBIF search" placeholder="Ex. Des photos de cèpes de Bordeaux"><button class="primary" id="search"><span data-en="Search">Lancer</span></button></div>
+<div class="glass bar"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0M16 16l6 6"/></svg><input type="search" id="query" maxlength="250" aria-label="Recherche GBIF / GBIF search" placeholder="Ex. Des photos de cèpes de Bordeaux"><button class="primary" id="search" disabled><span data-en="Search">Lancer</span></button></div>
 <details><summary><span data-en="Scientific species names · examples">Noms scientifiques d’espèces · exemples</span></summary>Vulpes vulpes · Quercus robur · Boletus edulis · Papilio machaon</details>
 <div class="types"><button id="image" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v16H3zM3 16l6-6 5 5 3-3 4 4M16 8h1"/></svg><span data-en="Images">Images</span></button><button disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 2h10l4 4v16H5zM9 10h6M9 14h6M9 18h4"/></svg><span data-en="Text">Textes</span></button><button disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-16v20m5-16v12m4-8v4"/></svg><span data-en="Audio">Audio</span></button><button disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h13v12H2zM15 10l7-4v12l-7-4"/></svg><span data-en="Video">Vidéos</span></button><button disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 5h8l2 3h10v12H2z"/></svg><span data-en="Documents">Documents</span></button><button disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg><span data-en="Other">Autres</span></button></div>
 <h3 id="sources">Sources <small> · <span data-en="Greyed options coming soon">Options grisées à venir</span></small></h3>

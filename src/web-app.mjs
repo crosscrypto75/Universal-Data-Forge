@@ -89,6 +89,28 @@ export function createUfdServer({
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, await catalog.snapshot());
       }
+      if (req.method === 'POST' && url.pathname === '/api/connectors/check') {
+        const { source } = await body(req);
+        const client = registry.get(source)?.client;
+        if (!(await catalog.enabled(source)) || typeof client?.probe !== 'function')
+          throw new InputError('Unavailable source');
+        const started = Date.now();
+        try {
+          const sample = await client.probe();
+          return json(res, 200, { source, sample, elapsedMs: Date.now() - started });
+        } catch (error) {
+          return json(res, 502, { error: error.message });
+        }
+      }
+      const stop = req.method === 'POST' && url.pathname.match(/^\/api\/jobs\/([\w-]+)\/stop$/);
+      if (stop) {
+        const job = jobs.get(stop[1]);
+        if (!job) return json(res, 404, { error: 'job not found' });
+        if (job.status !== 'running' || (!job.queued && job.completed + 1 >= job.total))
+          return json(res, 409, { error: 'No pending files' });
+        job.stopRequested = true;
+        return json(res, 202, job);
+      }
       if (req.method === 'GET' && url.pathname === '/api/jobs')
         return json(res, 200, [...jobs.values()].reverse());
       if (req.method === 'GET' && url.pathname === '/api/manifest') {
@@ -138,7 +160,7 @@ export function createUfdServer({
           for (const record of records)
             if (record.mediaUrl) latestRightsByUrl.set(record.mediaUrl, record.license);
           await catalog.remember({ query, source, license, limit, count: records.length });
-          searches.set(searchId, { records, source, provider, query });
+          searches.set(searchId, { records, source, provider, query, limit, license });
           while (searches.size > 16) searches.delete(searches.keys().next().value);
           return json(res, 200, {
             searchId,
@@ -257,6 +279,10 @@ export function createUfdServer({
             id,
             folder,
             query: search.query,
+            limit: search.limit,
+            license: search.license,
+            stopRequested: false,
+            queued: true,
             source: search.source,
             started: new Date().toISOString(),
             status: 'running',
@@ -275,8 +301,14 @@ export function createUfdServer({
           });
           await prior;
           try {
+            job.queued = false;
+            if (job.stopRequested) {
+              job.status = 'stopped';
+              return;
+            }
+            if (!(await catalog.enabled(search.source))) throw new InputError('Source disabled');
             const deduper = createSha256Deduper();
-            const currentSelection = selected;
+            const currentSelection = structuredClone(selected);
             for (const record of currentSelection) {
               const assessment = provider.getMediaLicenseAssessment?.(record.mediaUrl),
                 latestLicense = latestRightsByUrl.get(record.mediaUrl);
@@ -321,6 +353,7 @@ export function createUfdServer({
             const manifest = await pipeline(guardedConnector, {
               limit: ids.length,
               previousManifest: selectedPrevious,
+              shouldStop: () => job.stopRequested,
               persistManifest: async (value) => {
                 const merged = new Map(
                   previousManifest.records
@@ -384,6 +417,10 @@ export function createUfdServer({
                 });
               },
             });
+            if (job.stopRequested && job.completed < job.total) {
+              job.status = 'stopped';
+              return;
+            }
             job.results = manifest.records
               .filter((r) => selectedIds.has(r.photoId))
               .map((r) => ({
@@ -430,6 +467,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     throw new RangeError('PORT must be between 1 and 65535');
   const server = createUfdServer();
   server.listen(port, '127.0.0.1', () =>
-    console.log(`UFD ready at http://127.0.0.1:${port}/ � data folder: ${resolve('data')}`),
+    console.log(`UFD ready at http://127.0.0.1:${port}/ · data folder: ${resolve('data')}`),
   );
 }

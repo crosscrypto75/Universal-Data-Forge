@@ -82,7 +82,7 @@ function setAmbient() {
     : 'none';
   document.documentElement.style.setProperty('--ambient', value);
 }
-let sourceEnabled = true;
+let sourceEnabled = !query;
 function update() {
   searchButton.disabled = jobActive || searchBusy;
   const chosen = [...selected];
@@ -232,6 +232,14 @@ searchButton.onclick = async () => {
   if (searchButton.disabled || jobActive || searchBusy) return;
   if ($('limit') && !$('limit').reportValidity()) return;
   searchBusy = true;
+  if (query) {
+    selected.clear();
+    records = [];
+    searchId = null;
+    rowsEl.replaceChildren();
+    countEl.textContent = '';
+    setAmbient();
+  }
   update();
   statusEl.textContent = t('Recherche GBIF en cours…', 'Searching GBIF…');
   try {
@@ -265,6 +273,7 @@ searchButton.onclick = async () => {
   } finally {
     searchBusy = false;
     update();
+    if (query) window.dispatchEvent(new Event('ufd:idle'));
   }
 };
 async function poll(jobId, retries = 0) {
@@ -275,13 +284,17 @@ async function poll(jobId, retries = 0) {
       percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
     const failed = job.results?.filter((r) => r.error).length;
     const state =
-      job.status === 'running'
-        ? t('En cours', 'Running')
-        : job.status === 'error'
-          ? t('Erreur', 'Error')
-          : failed
-            ? t('Échecs', 'Failures') + ' (' + failed + ')'
-            : t('Terminé', 'Finished');
+      job.status === 'stopped'
+        ? t('Arrêté', 'Stopped')
+        : job.status === 'running'
+          ? job.stopRequested
+            ? t('Arrêt demandé', 'Stopping')
+            : t('En cours', 'Running')
+          : job.status === 'error'
+            ? t('Erreur', 'Error')
+            : failed
+              ? t('Échecs', 'Failures') + ' (' + failed + ')'
+              : t('Terminé', 'Finished');
     statusEl.textContent =
       state +
       ' · ' +
@@ -296,6 +309,7 @@ async function poll(jobId, retries = 0) {
     if (job.status === 'running') setTimeout(() => poll(jobId), 500);
     else {
       jobActive = false;
+      if (query) window.dispatchEvent(new Event('ufd:idle'));
       floating.hidden = true;
       update();
     }

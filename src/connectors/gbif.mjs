@@ -84,6 +84,14 @@ export class GbifOccurrenceConnector extends SourceConnector {
     this.fetchImpl = fetchImpl; this.minIntervalMs = minIntervalMs; this.sleep = sleep; this.requestTimeoutMs = requestTimeoutMs; this.lastRequest = 0;
     this.requestQueue = Promise.resolve();
   }
+  async probe() {
+    // A fixed taxonomic lookup leaves the reviewed media rights intact.
+    const result = await this.request(API + '/species/match?name=Vulpes%20vulpes&strict=true');
+    if (!Number.isInteger(result.usageKey) || result.rank !== 'SPECIES' || result.canonicalName !== 'Vulpes vulpes') {
+      throw new Error('Unexpected GBIF species response');
+    }
+    return result.canonicalName;
+  }
   async request(url) {
     const headers = { accept: 'application/json', 'user-agent': 'UniversalDataForge/1.0 (+https://github.com/crosscrypto75/Universal-Data-Forge)' };
     if (this.fetchImpl === publicInternetFetch && this.lastRequest) await this.sleep(1500);

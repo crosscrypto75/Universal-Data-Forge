@@ -8,7 +8,7 @@ function acquisitionSnapshot(record) {
 }
 
 /** Eligible records are the only records passed to downloadRecord. */
-export async function collect(connector, { limit = 50, downloadRecord, recoverRecord, persistManifest, previousManifest, onRecordComplete } = {}) {
+export async function collect(connector, { limit = 50, downloadRecord, recoverRecord, persistManifest, previousManifest, onRecordComplete, shouldStop } = {}) {
   if (!Number.isInteger(limit) || limit < 0 || limit > 50) throw new RangeError('limit must be from 0 to 50');
   const previousRecords = previousManifest?.records ?? [];
   const previous = new Map(previousRecords.map(record => [record.photoId, record]));
@@ -46,7 +46,15 @@ export async function collect(connector, { limit = 50, downloadRecord, recoverRe
     selected.set(record.photoId, record);
   }
   if (persistManifest) await persistManifest(createManifest([...selected.values()]));
+  const processed = new Map(previous);
   for (const record of records) {
+    // Stop only between records. Preserve prior entries for untouched selections.
+    if (shouldStop?.()) {
+      const partial = createManifest([...processed.values()]);
+      if (persistManifest) await persistManifest(partial);
+      return partial;
+    }
+    processed.set(record.photoId, record);
     const saved = previous.get(record.photoId);
     if (saved?.download && !saved.downloadError && !recoverRecord) {
       refreshRights(record);

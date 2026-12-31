@@ -2,6 +2,7 @@ if (query) {
   const panel = $('module'),
     home = $('start'),
     notice = $('notice');
+  let navigation = 0;
   let model,
     route,
     revision = 0,
@@ -125,6 +126,34 @@ if (query) {
         () => save({ action: 'source', name: source.name, enabled: !source.enabled }),
         !source.available || jobActive || searchBusy,
       );
+      if (source.available) {
+        const result = el('p');
+        result.setAttribute('role', 'status');
+        const probe = button(
+          block,
+          t('Tester la connexion', 'Test connection'),
+          async () => {
+            probe.disabled = true;
+            result.textContent = t('Vérification en cours…', 'Checking…');
+            try {
+              const data = await api('connectors/check', { source: source.name });
+              result.textContent =
+                t('Réponse reçue', 'Response received') +
+                ' · ' +
+                data.sample +
+                ' · ' +
+                data.elapsedMs +
+                ' ms';
+            } catch (error) {
+              result.textContent = t('Échec du test', 'Check failed') + ' · ' + error.message;
+            } finally {
+              probe.disabled = false;
+            }
+          },
+          !source.enabled,
+        );
+        block.append(result);
+      }
     }
   }
   function preferences() {
@@ -140,6 +169,7 @@ if (query) {
         folder: dest.value.trim(),
         limit: Number(limit.value),
         license: license.value,
+        historyEnabled: historyChoice.value === 'on',
       }),
     );
     const theme = field(f, t('Thème', 'Theme'), document.documentElement.dataset.theme, [
@@ -150,16 +180,25 @@ if (query) {
       ['fr', 'Français'],
       ['en', 'English'],
     ]);
-    const dest = field(f, t('Sous-dossier', 'Subfolder'), folder.value);
+    const historyChoice = field(
+      f,
+      t('Nouvelles recherches', 'New searches'),
+      model.settings.historyEnabled === false ? 'off' : 'on',
+      [
+        ['on', t('Conserver localement', 'Save locally')],
+        ['off', t('Ne pas conserver', 'Do not save')],
+      ],
+    );
+    const dest = field(f, t('Sous-dossier', 'Subfolder'), model.settings.folder);
     dest.maxLength = 64;
-    const limit = field(f, 'Maximum', $('limit').value);
+    const limit = field(f, 'Maximum', model.settings.limit);
     limit.type = 'number';
     limit.min = 1;
     limit.max = 50;
     const license = field(
       f,
       t('Licence', 'License'),
-      $('license').value,
+      model.settings.license,
       Array.from($('license').options, (o) => [o.value, o.textContent]),
     );
   }
@@ -181,6 +220,16 @@ if (query) {
     searchButton.click();
   }
   function historyView() {
+    if (model.settings.historyEnabled === false)
+      panel.append(
+        el(
+          'p',
+          t(
+            'Enregistrement des recherches désactivé dans Paramètres.',
+            'Search history disabled in Settings.',
+          ),
+        ),
+      );
     if (!model.history.length)
       panel.append(el('p', t('Aucune recherche enregistrée.', 'No saved searches.')));
     for (const h of model.history) {
@@ -291,11 +340,17 @@ if (query) {
     for (const job of list) {
       const failed = job.results.filter((r) => r.error).length;
       const state =
-        job.status === 'running'
-          ? t('En cours', 'Running')
-          : job.error || failed
-            ? t('Erreur', 'Error')
-            : t('Terminé', 'Finished');
+        job.status === 'stopped'
+          ? t('Arrêté', 'Stopped')
+          : job.status === 'running'
+            ? job.stopRequested
+              ? t('Arrêt demandé', 'Stopping')
+              : job.queued
+                ? t('En attente', 'Queued')
+                : t('En cours', 'Running')
+            : job.error || failed
+              ? t('Erreur', 'Error')
+              : t('Terminé', 'Finished');
       const card = row(
         job.query + ' · ' + state,
         job.source +
@@ -310,6 +365,19 @@ if (query) {
       bar.value = job.completed;
       const count = el('span', ' ' + job.completed + ' / ' + job.total);
       card.append(bar, count);
+      if (job.status === 'running' && (job.queued || job.completed + 1 < job.total)) {
+        button(
+          card,
+          job.queued
+            ? t('Retirer de la file', 'Remove from queue')
+            : t('Arrêter après le fichier en cours', 'Stop after current file'),
+          async () => {
+            await api('jobs/' + encodeURIComponent(job.id) + '/stop', {});
+            if (route === 'collection') show();
+          },
+          job.stopRequested,
+        );
+      }
       if (job.error) card.append(el('p', job.error));
       for (const item of job.results)
         card.append(el('p', item.error || item.download?.path || item.photoId));
@@ -342,18 +410,49 @@ if (query) {
     if (!panel.hidden) Promise.resolve(views[route](version)).catch(report);
   }
   async function navigate() {
+    const request = ++navigation;
     notice.textContent = '';
     window.scrollTo(0, 0);
     const initial = !model;
     try {
-      model = await api('workspace');
+      const latest = await api('workspace');
+      if (request !== navigation) return;
+      model = latest;
       sync(initial);
       show();
+      if (!panel.hidden) panel.focus({ preventScroll: true });
+      else if (!initial) query.focus({ preventScroll: true });
     } catch (error) {
       report(error);
     }
   }
   window.addEventListener('hashchange', navigate);
+  window.addEventListener('ufd:idle', () => {
+    if (['connectors', 'history', 'collection'].includes(route)) navigate();
+  });
+  let appearanceQueue = Promise.resolve();
+  function storeAppearance() {
+    if (!model) return;
+    const change = {
+      action: 'appearance',
+      theme: document.documentElement.dataset.theme,
+      language: document.documentElement.lang,
+    };
+    appearanceQueue = appearanceQueue
+      .then(async () => {
+        const updated = await api('workspace', change);
+        Object.assign(model.settings, {
+          theme: updated.settings.theme,
+          language: updated.settings.language,
+        });
+      })
+      .catch(report);
+  }
+  themeButton.addEventListener('click', () => {
+    storeAppearance();
+    if (route === 'preferences') show();
+  });
+  $('lang').addEventListener('click', storeAppearance);
   $('lang').addEventListener('click', () => {
     if (model) show();
   });

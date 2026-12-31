@@ -119,9 +119,16 @@ export function workspace(dir, registry, persist = true) {
   }
   async function command(input) {
     const { action, folder, project = '', name, id } = input;
-    if (action === 'dataset') await datasetRoot(dir, folder);
+    if (action === 'dataset' || action === 'settings') await datasetRoot(dir, folder);
     return change((s) => {
-      if (action === 'settings') {
+      if (action === 'appearance') {
+        const { theme, language } = input;
+        check(
+          ['dark', 'light'].includes(theme) && ['fr', 'en'].includes(language),
+          'Invalid appearance',
+        );
+        Object.assign(s.settings, { theme, language });
+      } else if (action === 'settings') {
         const { theme, language, limit, license } = input;
         check(
           ['dark', 'light'].includes(theme) &&
@@ -133,7 +140,9 @@ export function workspace(dir, registry, persist = true) {
             ['eligible', 'cc0', 'by', 'by-sa', 'all'].includes(license),
           'Invalid settings',
         );
-        s.settings = { theme, language, limit, license, folder };
+        const historyEnabled = input.historyEnabled ?? s.settings.historyEnabled ?? true;
+        check(typeof historyEnabled === 'boolean', 'Invalid history preference');
+        s.settings = { theme, language, limit, license, folder, historyEnabled };
       } else if (action === 'source') {
         check(registry.get(name) && typeof input.enabled === 'boolean', 'Unavailable source');
         s.disabled = s.disabled.filter((n) => n !== name);
@@ -162,6 +171,7 @@ export function workspace(dir, registry, persist = true) {
     enabled: async (name) => !!registry.get(name) && !(await load()).disabled.includes(name),
     remember: (entry) =>
       change((s) => {
+        if (s.settings.historyEnabled === false) return;
         s.history.unshift({ ...entry, id: randomUUID(), date: new Date().toISOString() });
         s.history.length = Math.min(100, s.history.length);
       }),
