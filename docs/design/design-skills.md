@@ -1,6 +1,6 @@
 # Design skills used by Forge Glass
 
-Codex discovers personal skills from `~/.agents/skills/`. On this Windows workstation that is `C:\Users\jeremy\.agents\skills\`.
+Codex discovers personal skills from `~/.agents/skills/`.
 
 | Skill | Installed directory | Source revision | License |
 | --- | --- | --- | --- |

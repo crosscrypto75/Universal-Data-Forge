@@ -1,5 +1,7 @@
 # Universal Data Forge
 
+Development branch — technical checkpoints only. No stable release.
+
 UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Training, AI connections, blind evaluation and benchmarking are planned.
 
 See the [target architecture](docs/architecture.md), [AI connectors and Benchmark Engine](docs/ai-connectors-and-benchmarks.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
