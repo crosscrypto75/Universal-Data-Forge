@@ -1,6 +1,12 @@
 # Universal Data Forge
 
-UFD is a local-first data collection and preparation toolkit. The web app searches GBIF for photographs by exact scientific species name across kingdoms. The original six MycoMap fungi remain available as a sample. Community identifications remain unverified, and ambiguous or conflicting photo licenses stay pending.
+UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. Training and blind evaluation are planned.
+
+See the [target architecture](docs/architecture.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
+
+## Available today
+
+ The web app searches GBIF for photographs by exact scientific species name across kingdoms. The original six MycoMap fungi remain available as a sample. Community identifications remain unverified, and ambiguous or conflicting photo licenses stay pending.
 
 ## Local web application
 

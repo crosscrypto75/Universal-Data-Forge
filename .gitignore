@@ -8,3 +8,23 @@ personal/
 imports/
 *.part
 *.checkpoint
+
+# Private workspace and local execution artifacts
+.ufd-*/
+.env
+.env.*
+!.env.example
+secrets/
+private/
+checkpoints/
+weights/
+exports/
+runs/
+*.safetensors
+*.gguf
+*.onnx
+*.pth
+*.pt
+*.ckpt
+*.pem
+*.key
