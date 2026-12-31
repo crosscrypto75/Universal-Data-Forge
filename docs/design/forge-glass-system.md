@@ -38,7 +38,7 @@ The visual reference contains future product areas. The interface must distingui
 | GBIF image search by scientific species name, capped at 50 | Available |
 | Individual license checks, eligible previews, selection, and local downloads | Available |
 | Per-image download progress and result details | Available |
-| French and English shortcuts for pilot species, license and quantity filters | Available |
+| Dynamic French and English vernacular names and scientific synonyms, license and quantity filters | Available |
 | Text, audio, video, and document collection | Coming later |
 | iNaturalist, Wikimedia, Flickr, INPN, and other connectors | Not connected |
 | Local history, projects and dataset manifests | Available |

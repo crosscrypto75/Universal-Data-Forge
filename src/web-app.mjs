@@ -132,7 +132,7 @@ export function createUfdServer({
           limit = input.limit ?? MAX;
         if (!Number.isInteger(limit) || limit < 1 || limit > MAX)
           return json(res, 400, { error: 'limit must be an integer from 1 to 50' });
-        const { query = 'champignons', license = 'all', source = 'GBIF', type = 'image' } = input;
+        const { query = '', license = 'all', source = 'GBIF', type = 'image' } = input;
         if (
           typeof query !== 'string' ||
           query.length > 250 ||
@@ -141,9 +141,7 @@ export function createUfdServer({
           type !== 'image'
         )
           return json(res, 400, { error: 'Invalid search options' });
-        const { client: provider, resolve: resolveTaxa } = registry.get(source);
-        const taxa = resolveTaxa(query);
-        if (!taxa.length) return json(res, 400, { error: 'unknownTaxon' });
+        const { client: provider, search: searchSource } = registry.get(source);
         const acceptLicense = (value) => accepts(license, value);
         const prior = jobQueue;
         let release;
@@ -153,14 +151,30 @@ export function createUfdServer({
         await prior;
         try {
           if (!(await catalog.enabled(source))) throw new InputError('Source disabled');
-          const records = (await provider.search({ taxa, limit, acceptLicense }))
-              .filter((r) => acceptLicense(r.license))
-              .slice(0, limit),
+          const result = await searchSource(query, { limit, acceptLicense }, input.taxonKey);
+          if (result.choices) return json(res, 200, { choices: result.choices });
+          const { taxa } = result;
+          const records = result.records.filter((r) => acceptLicense(r.license)).slice(0, limit),
             searchId = randomUUID();
           for (const record of records)
             if (record.mediaUrl) latestRightsByUrl.set(record.mediaUrl, record.license);
-          await catalog.remember({ query, source, license, limit, count: records.length });
-          searches.set(searchId, { records, source, provider, query, limit, license });
+          await catalog.remember({
+            query: query.trim() || taxa.join(' · '),
+            sample: !query.trim(),
+            source,
+            license,
+            limit,
+            count: records.length,
+          });
+          searches.set(searchId, {
+            records,
+            source,
+            provider,
+            query: query.trim() || taxa.join(' · '),
+            sample: !query.trim(),
+            limit,
+            license,
+          });
           while (searches.size > 16) searches.delete(searches.keys().next().value);
           return json(res, 200, {
             searchId,
@@ -279,6 +293,7 @@ export function createUfdServer({
             id,
             folder,
             query: search.query,
+            sample: search.sample,
             limit: search.limit,
             license: search.license,
             stopRequested: false,

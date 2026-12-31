@@ -1,3 +1,4 @@
+import { exactSpecies } from './taxonomy.mjs';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { request as httpRequest } from 'node:http';
@@ -84,6 +85,7 @@ export class GbifOccurrenceConnector extends SourceConnector {
     this.fetchImpl = fetchImpl; this.minIntervalMs = minIntervalMs; this.sleep = sleep; this.requestTimeoutMs = requestTimeoutMs; this.lastRequest = 0;
     this.requestQueue = Promise.resolve();
   }
+  speciesRequest(path) { return this.request(API + '/species/' + path); }
   async probe() {
     // A fixed taxonomic lookup leaves the reviewed media rights intact.
     const result = await this.request(API + '/species/match?name=Vulpes%20vulpes&strict=true');
@@ -137,19 +139,22 @@ export class GbifOccurrenceConnector extends SourceConnector {
     this.requestQueue = request.catch(() => {});
     return request;
   }
-  async search({ taxa = GBIF_TAXA, limit = 50, acceptLicense } = {}) {
+  async search({ taxa = GBIF_TAXA, limit = 50, acceptLicense, requireExact = false, expectedKey, expectedKingdom, onMatch } = {}) {
     if (!Array.isArray(taxa) || taxa.length > 50 || taxa.some(t => typeof t !== 'string' || !/^[a-z][a-z-]{1,60} [a-z][a-z-]{1,60}$/i.test(t))) throw new RangeError('Expected scientific species names');
     if (!Number.isInteger(limit) || limit < 0 || limit > 50) throw new RangeError('limit must be an integer from 0 to 50');
     if (limit === 0) { this.mediaLicenseClaims = new Map(); return []; }
     const out = [];
     const claimsByMediaUrl = new Map();
     for (let index = 0; index < taxa.length; index += 1) {
-      const name = taxa[index];
-      const match = await this.request(`${API}/species/match?name=${encodeURIComponent(name)}&strict=true`);
-      if (!Number.isInteger(match.usageKey) || match.rank !== 'SPECIES' || !match.kingdom || (match.matchType && match.matchType !== 'EXACT') || match.canonicalName?.toLowerCase() !== name.toLowerCase()) {
-        if (!GBIF_TAXA.includes(name)) throw new RangeError('unknownTaxon');
+      const requested = taxa[index];
+      const match = await exactSpecies(requested, path => this.speciesRequest(path));
+      if (!match || (expectedKey !== undefined && match.usageKey !== expectedKey) ||
+          (expectedKingdom !== undefined && match.kingdom !== expectedKingdom)) {
+        if (requireExact || !GBIF_TAXA.includes(requested)) throw new RangeError('unknownTaxon');
         continue;
       }
+      const name = match.canonicalName;
+      onMatch?.({canonicalName:name,usageKey:match.usageKey});
       const remaining = Math.max(1, limit - out.length);
       const taxaRemaining = taxa.length - index;
       const quota = Math.max(1, Math.ceil(remaining / taxaRemaining));

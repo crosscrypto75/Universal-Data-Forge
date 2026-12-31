@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createUfdServer } from '../src/web-app.mjs';
 import { GbifOccurrenceConnector } from '../src/connectors/gbif.mjs';
-import { resolveQuery } from '../src/connectors/registry.mjs';
+import { resolveQuery } from '../src/connectors/taxonomy.mjs';
 
 async function withStore(run) {
   const dataDir = await mkdtemp(join(tmpdir(), 'ufd-store-'));
@@ -120,7 +120,22 @@ test('connector availability and dataset paths are enforced by the server', () =
   }));
 
 test('GBIF supports non-fungal species, checks kingdom, exact match and media claims', async () => {
-  assert.deepEqual(resolveQuery('photos de cèpes'), ['Boletus edulis']);
+  const cepes = await resolveQuery('photos de cèpes', async () => ({
+    results: [
+      {
+        key: 5954958,
+        rank: 'SPECIES',
+        kingdom: 'Fungi',
+        taxonomicStatus: 'ACCEPTED',
+        canonicalName: 'Boletus edulis',
+        vernacularNames: [{ language: 'fra', vernacularName: 'Cèpe' }],
+      },
+    ],
+  }));
+  assert.deepEqual(
+    cepes.map((item) => item.name),
+    ['Boletus edulis'],
+  );
   const canonicalName = 'Quercus robur';
   const media = {
     type: 'StillImage',

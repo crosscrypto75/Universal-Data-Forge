@@ -228,11 +228,41 @@ function render() {
   update();
   setAmbient();
 }
-searchButton.onclick = async () => {
+let taxonChoices = [];
+function showTaxonChoices() {
+  statusEl.textContent = t(
+    'Choisissez une espèce pour afficher ses photos.',
+    'Choose a species to see its photos.',
+  );
+  const list = document.createElement('div');
+  list.className = 'taxon-choices';
+  for (const candidate of taxonChoices) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = [
+      candidate.name,
+      candidate.label === candidate.name ? '' : candidate.label,
+      candidate.kingdom,
+      'GBIF ' + candidate.key,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    button.onclick = () => {
+      if (searchButton.disabled) return;
+      query.value = candidate.name;
+      runSearch(candidate.key);
+    };
+    list.append(button);
+  }
+  rowsEl.replaceChildren(list);
+}
+searchButton.onclick = () => runSearch();
+async function runSearch(taxonKey) {
   if (searchButton.disabled || jobActive || searchBusy) return;
   if ($('limit') && !$('limit').reportValidity()) return;
   searchBusy = true;
   if (query) {
+    taxonChoices = [];
     selected.clear();
     records = [];
     searchId = null;
@@ -247,7 +277,8 @@ searchButton.onclick = async () => {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
-          query: query?.value.trim() || 'champignons',
+          query: query?.value.trim() || '',
+          taxonKey,
           license: $('license')?.value,
           limit: Number($('limit')?.value ?? 50),
           source: 'GBIF',
@@ -256,6 +287,11 @@ searchButton.onclick = async () => {
       }),
       data = await r.json();
     if (!r.ok) throw Error(data.error);
+    if (data.choices) {
+      taxonChoices = data.choices;
+      showTaxonChoices();
+      return;
+    }
     records = data.records;
     searchId = data.searchId;
     selected.clear();
@@ -275,7 +311,7 @@ searchButton.onclick = async () => {
     update();
     if (query) window.dispatchEvent(new Event('ufd:idle'));
   }
-};
+}
 async function poll(jobId, retries = 0) {
   try {
     const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
@@ -362,6 +398,13 @@ downloadButton.onclick = async () => {
 };
 
 if (query) {
+  query.oninput = () => {
+    if (taxonChoices.length) {
+      taxonChoices = [];
+      rowsEl.replaceChildren();
+      statusEl.textContent = '';
+    }
+  };
   query.onkeydown = (e) => {
     if (e.key === 'Enter') searchButton.click();
   };
@@ -406,8 +449,9 @@ if (query) {
     if (!jobDetails.hidden) progressState.textContent = t('Dernière tâche', 'Last task');
     statusEl.textContent = searchId
       ? ''
-      : t(initial, 'Enter a scientific name or try the mushroom sample.');
-    if (searchId) render();
+      : t(initial, 'Enter a French, English or scientific name, or try the mushroom sample.');
+    if (taxonChoices.length) showTaxonChoices();
+    else if (searchId) render();
     else update();
   };
   update();

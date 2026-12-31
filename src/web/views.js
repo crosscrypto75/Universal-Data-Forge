@@ -207,7 +207,7 @@ if (query) {
       throw Error(
         t('Vérifiez la source et les tâches en cours.', 'Check source and active tasks.'),
       );
-    query.value = entry.query;
+    query.value = entry.sample?'':entry.query;
     if (entry.limit) $('limit').value = entry.limit;
     if (entry.license) $('license').value = entry.license;
     if (entry.folder !== undefined) {

@@ -1,44 +1,48 @@
 import { GBIF_TAXA } from './gbif.mjs';
-const synonyms = [
-  /boletus edulis|cepes?|porcini|penny bun/,
-  /imleria badia|bolet bai|bay bolete/,
-  /craterellus tubaeformis|chanterelles? en tube|yellowfoot/,
-  /cantharellus cibarius|girolles?|chanterelles?/,
-  /lactarius deliciosus|lactaires? delicieux|saffron milk cap/,
-  /amanita phalloides|amanites? phalloides?|death cap/,
-];
-export function resolveQuery(query) {
-  const words = query
-    .normalize('NFD')
-    .replace(/\p{M}/gu, '')
-    .toLowerCase()
-    .replace(/[^a-z]+/g, ' ')
-    .trim();
-  const taxa = [];
-  let rest = words;
-  synonyms.forEach((pattern, index) => {
-    rest = rest.replace(new RegExp('\\b(?:' + pattern.source + ')\\b', 'g'), () => {
-      taxa.push(GBIF_TAXA[index]);
-      return ' ';
+import { binomial, resolveQuery } from './taxonomy.mjs';
+
+async function searchGbif(client, query, options, chosenKey) {
+  // The original demo is only used when the API receives no search text.
+  if (!query.trim() && chosenKey === undefined) {
+    return { taxa: GBIF_TAXA, records: await client.search({ ...options, taxa: GBIF_TAXA }) };
+  }
+  async function collect(name, key, kingdom) {
+    let canonical = name;
+    const records = await client.search({
+      ...options,
+      taxa: [name],
+      requireExact: true,
+      expectedKey: key,
+      expectedKingdom: kingdom,
+      onMatch: (match) => {
+        canonical = match.canonicalName;
+      },
     });
-  });
-  return taxa.length
-    ? [...new Set(taxa)]
-    : /\b(fungi|mushrooms?|champignons?)\b/.test(words)
-      ? GBIF_TAXA
-      : scientificName(words);
+    return { taxa: [canonical], records };
+  }
+  const scientific = binomial(query);
+  if (chosenKey !== undefined) {
+    if (!scientific || !Number.isSafeInteger(chosenKey) || chosenKey < 1)
+      throw new RangeError('unknownTaxon');
+    return collect(scientific, chosenKey);
+  }
+  if (scientific) {
+    try {
+      return await collect(scientific);
+    } catch (error) {
+      if (error.message !== 'unknownTaxon') throw error;
+    }
+  }
+  const choices = await resolveQuery(query, (path) => client.speciesRequest(path));
+  if (!choices.length) throw new RangeError('unknownTaxon');
+  if (choices.length > 1 || choices[0].score !== 0) return { choices };
+  const { name, key, kingdom } = choices[0];
+  return collect(name, key, kingdom);
 }
-function scientificName(words) {
-  const clean = words.replace(
-    /^(?:(?:je veux|je cherche|find|show me|photos?|images?|pictures?|de|of|des|du|les|the) )+/,
-    '',
-  );
-  if (!/^[a-z]{2,61} [a-z]{2,61}$/.test(clean)) return [];
-  return [clean[0].toUpperCase() + clean.slice(1)];
-}
+
 export function registryFor(gbif) {
   return new Map([
-    ['GBIF', { client: gbif, resolve: resolveQuery }],
+    ['GBIF', { client: gbif, search: (...args) => searchGbif(gbif, ...args) }],
     ['iNaturalist', null],
     ['Wikimedia Commons', null],
   ]);
