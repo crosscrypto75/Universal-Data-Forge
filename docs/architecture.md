@@ -2,7 +2,7 @@
 
 ## Product boundary
 
-UFD is an open-source, local-first studio for specialized AI. It connects acquisition, curation, annotation, training through external engines and independent evaluation. MycoMap is the first consumer. Biological categories are examples, never a constraint on the core. Universal Harness may read exported model descriptions later. No Harness runtime, cloud tenancy or paid AI is required.
+UFD is an open-source, local-first studio for specialized AI. It connects acquisition, curation, annotation, training through external engines and independent evaluation. MycoMap is the first consumer. Biological categories are examples, never a constraint on the core. UFD will also benchmark local and proprietary models against user-defined tasks. Universal Harness may read exported model descriptions and benchmark summaries later. No Harness runtime, cloud tenancy or paid AI is required.
 
 ## Running implementation
 
@@ -24,6 +24,12 @@ Default train, validation and final test shares are 80/10/10. Accept configurabl
 Training adapters receive only training and validation materializations. Lock the final set before any comparison. Recheck lineage and overlap across versions and model runs. Reject unknown or contaminated training lineage for independent claims. Never use final results to tune, select checkpoints or train. Retire a disclosed test set before any follow-up tuning.
 
 A trusted evaluator shuffles once per locked set, creates opaque IDs and strips paths, revealing metadata and embedded tags by decoding and re-encoding supported inputs. Reject unsupported formats. Keep the mapping and answer key in private storage outside inference. The isolated runner receives only sanitized inputs and the model via read-only mounts or a narrow stream, with no reference storage, host filesystem, credentials, network or workspace API access. Fail closed without isolation. Filenames alone are insufficient. Compare returned predictions by opaque ID in the evaluator. Run every model on identical inputs. Reject missing, unknown or repeated IDs. Include lookalikes, ambiguity, unusual and out-of-distribution cases. Separate expert-confirmed truth from community suggestions. Report critical edible/toxic confusions separately for MycoMap.
+
+## AI connections and Benchmark Engine (planned)
+
+Keep collection providers separate from AI connections. A model revision can be available through several connections with different rights, capabilities and reasoning settings. Only an explicit training capability can unlock training. A benchmark references an immutable evaluation split, model revisions and a fixed protocol. The trusted evaluator owns the answer key and runs after predictions are frozen. Blind evaluation enforces isolation. The Benchmark Engine coordinates tasks, budgets, scoring and comparison.
+
+Start with local execution. A remote transport broker must sit outside the isolated candidate process and enforce dataset-specific disclosure permissions. Unknown training lineage prevents verified independence claims. The [AI connector and benchmark design](ai-connectors-and-benchmarks.md) specifies adapter boundaries, evidence requirements, scoring methods and the proposed portable JSON result contract.
 
 ## Models, execution and reporting (planned)
 

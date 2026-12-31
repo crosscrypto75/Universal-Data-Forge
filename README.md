@@ -1,8 +1,8 @@
 # Universal Data Forge
 
-UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. Training and blind evaluation are planned.
+UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Training, AI connections, blind evaluation and benchmarking are planned.
 
-See the [target architecture](docs/architecture.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
+See the [target architecture](docs/architecture.md), [AI connectors and Benchmark Engine](docs/ai-connectors-and-benchmarks.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
 
 ## Available today
 
@@ -13,7 +13,7 @@ The web app searches GBIF for photographs by exact scientific species name acros
 Run `node src/web-app.mjs` and open http://127.0.0.1:4173/ (or set PORT). Use one server per data directory. Try "Vulpes vulpes" or "photos de Quercus robur". Searches accept up to 50 results and inspect up to five occurrence pages per species. A blank query uses the mushroom sample. Common-name shortcuts cover the original pilot only.
 
 - Home searches and selects eligible images. Collection tracks server-session jobs and shows per-image outcomes. Stop requests take effect between files. Completed files and prior manifest entries are retained. Run the search again to review current rights before restarting a collection.
-- Connectors enables or disables GBIF and can test a taxonomy lookup without disturbing the current selection. The result only confirms that lookup, not availability of third-party image hosts. The registry in `src/connectors/registry.mjs` associates each source with a query resolver and a client for search, rights assessment and guarded media requests. iNaturalist and Wikimedia Commons are unavailable.
+- The current Connectors view manages data sources only. It enables or disables GBIF and can test a taxonomy lookup without disturbing the current selection. The result only confirms that lookup, not availability of third-party image hosts. The registry in `src/connectors/registry.mjs` associates each source with a query resolver and a client for search, rights assessment and guarded media requests. iNaturalist and Wikimedia Commons are unavailable.
 - Settings saves defaults. Theme and language changes in the header persist independently. History retains up to 100 successful queries locally with their filters. Disable recording in Settings to omit future queries from this list. Previous entries remain until individually removed. Session jobs and acquisition manifests still record operational details. Replaying a query requests current results and clears the previous selection.
 - Datasets map names to local collection folders under `data/`. The first download creates the folder. Exporting a manifest includes provenance and local paths. Renaming a dataset changes its label only. Assign datasets to projects in the Datasets view.
 - Preferences, project metadata, dataset associations and history live in `data/ufd-workspace.json`. Each collection retains its existing manifest. Job progress and reviewed selections expire on server restart.
