@@ -142,7 +142,9 @@ export function datasetLibrary(dir, catalog) {
   async function list(folder, filters = {}) {
     folder = await canonical(folder);
     const store = await state();
-    const all = (await members(store, folder)).map(describe);
+    const all = (await members(store, folder)).map((item) => ({
+      ...describe(item), annotation: store.annotations[item.id]?.at(-1) ?? null,
+    }));
     const fields = ['type', 'format', 'license', 'source', 'status'];
     for (const key of fields) check(filters[key] == null ||
       (typeof filters[key] === 'string' && filters[key].length <= 160), 'Invalid filter');
@@ -202,5 +204,14 @@ export function datasetLibrary(dir, catalog) {
     check(item && describe(item).status === 'available', 'Unknown dataset file');
     return { ...(await file(item)), title: describe(item).title ?? (item.record.download.path ? basename(item.record.download.path) : item.id) };
   }
-  return { list, move, download, canonical, members, state, update, file, describe };
+  async function verifySnapshot(row) {
+    const item = (await raw(row.origin)).map((record) => indexed(row.origin, record))
+      .find((entry) => entry?.id === row.id);
+    check(item && item.record.download?.sha256 === row.sha256, 'Prepared acquisition is missing or changed');
+    const current = describe(item);
+    check(current.status === 'available' && current.rights === row.rights && current.license === row.license,
+      'Prepared acquisition rights or status changed');
+    return file(item);
+  }
+  return { list, move, download, canonical, members, state, update, file, describe, verifySnapshot };
 }

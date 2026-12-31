@@ -1,3 +1,5 @@
+import { splitService } from './dataset-splits.mjs';
+import { annotationService } from './dataset-annotations.mjs';
 import { datasetLibrary } from './dataset-library.mjs';
 import { createReadStream } from 'node:fs';
 import { pipeline as streamPipeline } from 'node:stream/promises';
@@ -83,6 +85,8 @@ export function createUfdServer({
     ),
     catalog = workspace(dataDir, registry, persistWorkspace),
     library = datasetLibrary(dataDir, catalog),
+    annotations = annotationService(library),
+    splits = splitService(library),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
@@ -138,6 +142,27 @@ export function createUfdServer({
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
+      }
+      if (url.pathname === '/api/datasets/split') {
+        if (req.method === 'GET') return json(res, 200, await splits.get(url.searchParams.get('folder')));
+        if (req.method === 'POST') return json(res, 200, await splits.prepare(await body(req)));
+      }
+      if (url.pathname === '/api/datasets/split/lock' && req.method === 'POST')
+        return json(res, 200, await splits.lock(await body(req)));
+      if (url.pathname === '/api/datasets/split/export' && req.method === 'GET') {
+        const data = await splits.exportPartition(url.searchParams.get('folder'), url.searchParams.get('partition'));
+        res.setHeader('content-disposition', 'attachment; filename="partition.json"');
+        return json(res, 200, data);
+      }
+      if (url.pathname === '/api/datasets/split/blind-index' && req.method === 'GET') {
+        const data = await splits.blindIndex(url.searchParams.get('folder'));
+        res.setHeader('content-disposition', 'attachment; filename="blind-index.json"');
+        return json(res, 200, data);
+      }
+      if (url.pathname === '/api/datasets/annotation') {
+        if (req.method === 'POST') return json(res, 200, await annotations.annotate(await body(req)));
+        if (req.method === 'GET') return json(res, 200,
+          await annotations.history(url.searchParams.get('folder'), url.searchParams.get('id')));
       }
       if (url.pathname === '/api/datasets/files' && req.method === 'GET') {
         return json(res, 200, await library.list(url.searchParams.get('folder'), Object.fromEntries(url.searchParams)));

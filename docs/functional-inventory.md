@@ -81,3 +81,13 @@ Verified through the running server. A request for the first 64 bytes of each pr
 Open a dataset to list its effective membership across sources. Filter by type, format, license, source and acquisition status. Select one or more entries to attach, move or remove. The dataset manifest export lists verified digests, rights, and provenance without absolute storage paths. The older acquisition manifest remains a separate record of original collection activity.
 
 Verified through the running server with a private text import and a realistic downloaded CSV fixture. Membership operations survived restart, neither attach nor move created another byte copy, and removal preserved references in other datasets. A corrupted file failed download verification. Cross-origin mutations and unknown destinations were refused. Native browser interaction remains unverified.
+
+## Dataset Engine V1 annotations and partitions
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Image, text and code annotations | Verified | HTTP fixtures cover image class and identification, text category and metadata, and code language and task. Author, human review status and immutable revisions survive restart. Stale writes and invalid fields are rejected. A simulated DOM saved an annotation through the serving app. |
+| Split preparation | Verified | HTTP tests cover automatic, manual and mixed allocation. Seed, ratios and dataset revision reproduce the split. Repeated hashes, normalized text variants, supported small PNG variants, source observations and user groups are grouped before allocation. Conflicting reservations fail. Actual shares can differ from requested shares. |
+| Final test lock and local train/validation manifests | Verified | HTTP and simulated DOM tests reject stale and duplicate lock requests. Training export excludes the final test. The blind index survived restart and exposes only opaque IDs. The server holds verified human references in a private map. No model inputs are materialized and no evaluation has run. |
+
+The split planner supports up to 1,000 acquired files per version. Private-use material requires explicit local-use confirmation. Pending rights, rejected annotations and model weights are excluded. Automatic similarity checks are bounded to UTF-8 text/code up to 64 KiB and supported non-interlaced 8-bit PNGs up to 2 MiB and 1,048,576 pixels. Review other formats and visually close variants manually and assign shared groups before locking. Native browser and isolated evaluation execution remain unverified or unavailable, respectively.
