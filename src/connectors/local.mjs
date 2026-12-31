@@ -162,11 +162,12 @@ export function localConnector(dir) {
     );
     return { total: found.length, records: found.reverse().slice(0, limit) };
   }
-  async function download(params, res) {
+  async function download(params, res, authorize) {
     const current = await manifest(dir, params.get('folder'));
     const record = current?.records.find((r) => r.source === 'Local' && r.id === params.get('id'));
     const sha = record?.download?.sha256;
     check(/^[0-9a-f]{64}$/.test(sha), 'Unknown local file');
+    await authorize?.(sha);
     await ready();
     const file = join(store, sha);
     await verified(file, sha);

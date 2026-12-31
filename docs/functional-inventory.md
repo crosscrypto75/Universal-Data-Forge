@@ -88,7 +88,7 @@ Verified through the running server with a private text import and a realistic d
 | --- | --- | --- |
 | Image, text and code annotations | Verified | HTTP fixtures cover image class and identification, text category and metadata, and code language and task. Author, human review status and immutable revisions survive restart. Stale writes and invalid fields are rejected. A simulated DOM saved an annotation through the serving app. |
 | Split preparation | Verified | HTTP tests cover automatic, manual and mixed allocation. Seed, ratios and dataset revision reproduce the split. Repeated hashes, normalized text variants, supported small PNG variants, source observations and user groups are grouped before allocation. Conflicting reservations fail. Actual shares can differ from requested shares. |
-| Final test lock and local train/validation manifests | Verified | HTTP and simulated DOM tests reject stale and duplicate lock requests. Training export excludes the final test. The blind index survived restart and exposes only opaque IDs. The server holds verified human references in a private map. No model inputs are materialized and no evaluation has run. |
+| Final test lock and local train/validation manifests | Verified | HTTP and simulated DOM tests reject stale and duplicate lock requests. Training export excludes the final test. The blind index survived restart and exposes only opaque IDs. The server holds verified human references in a private map. The dataset engine itself materializes no inputs. Final inference is covered by Blind Evaluation V1 below. |
 
 The split planner supports up to 1,000 acquired files per version. Private-use material requires explicit local-use confirmation. Pending rights, rejected annotations and model weights are excluded. Automatic similarity checks are bounded to UTF-8 text/code up to 64 KiB and supported non-interlaced 8-bit PNGs up to 2 MiB and 1,048,576 pixels. Review other formats and visually close variants manually and assign shared groups before locking. Native browser and isolated evaluation execution remain unverified or unavailable, respectively.
 
@@ -102,3 +102,13 @@ The split planner supports up to 1,000 acquired files per version. Private-use m
 | Final test isolation | Verified via HTTP | Corrupting held-out fixture files after locking did not affect training or validation. Test classes and file paths were absent from the engine selection and model artifact. No final evaluation ran. |
 
 The CPU adapter accepts non-interlaced 8-bit PNG images with verified, frozen class annotations in both training and validation. Images must be at least 12×12 pixels, at most 1,048,576 pixels and no more than 2 MiB each. It uses one local worker and bounded memory, epochs and estimated arithmetic work. No pretrained weights are downloaded. Native browser controls and compatibility with other training engines are not yet verified.
+
+## Blind Evaluation V1
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Launch a final evaluation | Verified via HTTP and simulated DOM | Selected an approved completed CPU model and matching locked dataset. A separate permission-restricted process evaluated two synthetic PNGs. Training still completed when locked test bytes were corrupted. The evaluator rejected the damaged files. Ordinary dataset and local download endpoints denied the sealed records. |
+| Report and compare aggregate metrics | Verified | The demo obtained 2/2 and confusion matrix [[1,0],[0,1]]. Per-class precision, recall and F1 were 1.0 on that small fixture. The Wilson 95% interval was 34.2%–100%. Timing is measured around numerical inference in the child process. Absent denominators and unsupported abstention are unavailable. No per-example labels, filenames or predictions appear in evaluation history. |
+| Versioning, integrity and restart | Verified | A changed model checksum and changed sealed references were refused. A legacy lock was checked before its first successful evaluation. Two runs using the same locked dataset and protocol shared a comparison ID. Results survived restart. No result was passed to the training engine. |
+
+Supported scope is the UFD CPU PNG classifier and its matching locked split, with verified test references and covered classes. The inference process accepts a fixed numeric model and sanitized RGB vectors only. Downloaded models and third-party runtimes are outside this boundary. Native browser interaction has not been verified. The demo is a workflow check and is not a performance claim for MycoMap.

@@ -2,7 +2,7 @@
 
 Development branch — technical checkpoints only. No stable release.
 
-UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Training, AI connections, blind evaluation and benchmarking are planned.
+UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Local CPU training and final evaluation are available for the first PNG classifier. Additional AI connections and general benchmarking are planned.
 
 See the [target architecture](docs/architecture.md), [AI connectors and Benchmark Engine](docs/ai-connectors-and-benchmarks.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
 
@@ -65,3 +65,7 @@ The demo writes images and its manifest under `data/`, which is ignored by Git. 
 ## Local image training
 
 In Datasets, assign verified classes to PNG images and lock a split with training and validation examples for each class. Open Training, choose the dataset and classes, set epochs, batch size, learning rate and seed, then start the CPU run. The page shows measured validation loss and accuracy, progress, logs, and downloadable checkpoints and model weights. A cancelled or interrupted run can resume its latest completed epoch. The final test partition stays sealed. See the [functional inventory](docs/functional-inventory.md) for the supported image and resource limits.
+
+## Blind evaluation
+
+Open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.

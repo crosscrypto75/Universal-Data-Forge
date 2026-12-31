@@ -1,3 +1,5 @@
+import { blindEvaluation } from './blind-evaluation.mjs';
+import { isSealedDigest } from './blind-vault.mjs';
 import { trainingService } from './training-service.mjs';
 import { splitService } from './dataset-splits.mjs';
 import { annotationService } from './dataset-annotations.mjs';
@@ -34,6 +36,7 @@ const styles = await asset('style.css'),
     '\n' +
     (await asset('dataset-library.js')) + '\n' +
     (await asset('training-view.js')) + '\n' +
+    (await asset('blind-view.js')) + '\n' +
     (await asset('views.js'));
 const html = (await asset('index.html'))
   .replace('/*styles*/', () => styles)
@@ -90,9 +93,14 @@ export function createUfdServer({
     annotations = annotationService(library),
     splits = splitService(library),
     training = trainingService(dataDir, splits),
+    evaluation = blindEvaluation(dataDir, library, training),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
+  async function outsideHoldout(digest) {
+    if (isSealedDigest(await library.state(), digest))
+      throw new InputError('Locked final test files are reserved for blind evaluation');
+  }
   let jobQueue = Promise.resolve();
   function commitImport(save) {
     const pending = jobQueue.then(async () => {
@@ -126,7 +134,7 @@ export function createUfdServer({
           return json(res, 201, await local.ingest(req, url.searchParams, commitImport));
         }
         if (req.method === 'GET' && url.pathname === '/api/local/download') {
-          return await local.download(url.searchParams, res);
+          return await local.download(url.searchParams, res, outsideHoldout);
         }
         if (
           req.method === 'POST' &&
@@ -146,6 +154,15 @@ export function createUfdServer({
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
       }
+      if (url.pathname === '/api/evaluation/models' && req.method === 'GET')
+        return json(res, 200, await evaluation.models());
+      if (url.pathname === '/api/evaluation/runs') {
+        if (req.method === 'GET') return json(res, 200, await evaluation.list());
+        if (req.method === 'POST') return json(res, 202, await evaluation.start(await body(req)));
+      }
+      const evaluationRun = /^\/api\/evaluation\/runs\/([a-f0-9-]+)$/.exec(url.pathname);
+      if (req.method === 'GET' && evaluationRun)
+        return json(res, 200, await evaluation.get(evaluationRun[1]));
       if (url.pathname === '/api/training/engines' && req.method === 'GET')
         return json(res, 200, await training.engines(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/selection' && req.method === 'GET')
@@ -204,7 +221,7 @@ export function createUfdServer({
         return json(res, 200, data);
       }
       if (url.pathname === '/api/datasets/file' && req.method === 'GET') {
-        const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'));
+        const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'), outsideHoldout);
         res.writeHead(200, {
           'content-type': 'application/octet-stream', 'content-length': String(entry.bytes),
           'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
@@ -667,7 +684,7 @@ export function createUfdServer({
       );
     }
   });
-  server.once('close', () => training.shutdown());
+  server.once('close', () => { evaluation.shutdown(); training.shutdown(); });
   return server;
 }
 

@@ -41,7 +41,7 @@ function samplePng(category, example) {
     chunk('IDAT', deflateSync(scan)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-test('local CPU classification trains, validates, cancels and resumes without reading held-out files', { timeout: 45_000 }, async (t) => {
+test('local CPU training and blind evaluation preserve the locked holdout, versions and history', { timeout: 75_000 }, async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'ufd-training-'));
   let server, base;
   async function open() {
@@ -86,7 +86,7 @@ test('local CPU classification trains, validates, cancels and resumes without re
         headers: { 'content-type': 'application/octet-stream', 'x-ufd-rights': 'private-use' },
       });
       assert.equal(response.status, 201, await response.text());
-      sample.push({ name, partition, category, digest: digest(content) });
+      sample.push({ name, partition, category, digest: digest(content), content });
     }
   }
   const { records } = await call('datasets/files?folder=' + folder);
@@ -95,7 +95,7 @@ test('local CPU classification trains, validates, cancels and resumes without re
     const row = records.find((item) => item.title === name);
     await call('datasets/annotation', {
       folder, id: row.id, version: 0, author: 'Fixture reviewer', status: 'verified',
-      fields: { class: partition === 'test' ? 'withheld-' + category : category }, labels: [],
+      fields: { class: category, ...(partition === 'test' ? { identification: 'withheld-' + category } : {}) }, labels: [],
     });
     assignments[row.id] = partition;
   }
@@ -107,6 +107,16 @@ test('local CPU classification trains, validates, cancels and resumes without re
   await call('training/runs', baseInput, 400);
   await call('datasets/split/lock', { folder, id: draft.id, reviewed: true });
   const blind = await call('datasets/split/blind-index?folder=' + folder);
+  for (const testFile of sample.filter((item) => item.partition === 'test')) {
+    const row = records.find((item) => item.title === testFile.name);
+    const download = await fetch(base + '/api/datasets/file?' + new URLSearchParams({ folder, id: row.id }));
+    assert.equal(download.status, 400);
+    const acquired = JSON.parse(await readFile(join(dir, folder, 'manifest.json'), 'utf8'));
+    const original = acquired.records.find((item) => item.filename === testFile.name);
+    const local = await fetch(base + '/api/local/download?' + new URLSearchParams({ folder, id: original.id }));
+    assert.equal(local.status, 400);
+  }
+
   for (const file of sample.filter((item) => item.partition === 'test'))
     await writeFile(join(dir, '.ufd-objects', file.digest), 'The held-out partition must never be read.');
   const selection = await call('training/selection?folder=' + folder);
@@ -155,4 +165,77 @@ test('local CPU classification trains, validates, cancels and resumes without re
   const fresh = await call('training/runs', baseInput, 202);
   const freshComplete = await until(fresh.id, (run) => run.status === 'complete');
   assert.equal(freshComplete.artifact.sha256, complete.artifact.sha256);
+
+  async function finishedEvaluation(id) {
+    for (let i = 0; i < 400; i++) {
+      const run = await call('evaluation/runs/' + id);
+      if (run.status !== 'running') return run;
+      await wait(10);
+    }
+    assert.fail('Evaluation timed out');
+  }
+  const request = { folder, modelId: created.id, modelSha256: complete.artifact.sha256 };
+  const offered = await call('evaluation/models');
+  assert.ok(offered.some((model) => model.sha256 === request.modelSha256));
+  await call('evaluation/runs', { ...request, modelSha256: '0'.repeat(64) }, 400);
+  await call('workspace', { action: 'dataset', folder: 'Other', name: 'Other' });
+  await call('evaluation/runs', { ...request, folder: 'Other' }, 400);
+  // A corrupted holdout was never read by training. The authorized evaluator must reject it.
+  const badTest = await call('evaluation/runs', request, 202);
+  const failedTest = await finishedEvaluation(badTest.id);
+  assert.equal(failedTest.status, 'failed');
+  assert.equal(failedTest.metrics, undefined);
+  for (const item of sample.filter((row) => row.partition === 'test'))
+    await writeFile(join(dir, '.ufd-objects', item.digest), item.content);
+  const trainedFile = join(dir, '.ufd-training', created.id, 'model.json');
+  const originalBytes = await readFile(trainedFile);
+  await writeFile(trainedFile, Buffer.concat([originalBytes, Buffer.from(' ')]));
+  await call('evaluation/runs', request, 400);
+  await writeFile(trainedFile, originalBytes);
+
+  const statePath = join(dir, '.ufd-datasets.json');
+  await close();
+  const legacy = JSON.parse(await readFile(statePath, 'utf8'));
+  delete legacy.splits['folder:classification'].blindSeal;
+  await writeFile(statePath, JSON.stringify(legacy));
+  await open();
+  const run = await call('evaluation/runs', request, 202);
+  const evaluated = await finishedEvaluation(run.id);
+  assert.equal(evaluated.status, 'complete', JSON.stringify(evaluated));
+  assert.equal(evaluated.metrics.accuracy, 1);
+  assert.equal(evaluated.metrics.count, 2);
+  assert.deepEqual(evaluated.metrics.confusionMatrix.cells, [[1, 0], [0, 1]]);
+  for (const row of evaluated.metrics.perClass)
+    assert.deepEqual([row.precision, row.recall, row.f1], [1, 1, 1]);
+  assert.ok(evaluated.metrics.inferenceMs.total > 0 && evaluated.metrics.limitations.smallSample);
+  assert.equal(evaluated.metrics.abstentionRate, null);
+  assert.ok(evaluated.metrics.accuracyInterval95.lower < 1);
+  assert.equal(evaluated.protocol.splitId, draft.id);
+  assert.ok(!JSON.stringify(evaluated).includes('withheld-'));
+  assert.ok(!blind.inputs.some((item) => JSON.stringify(evaluated).includes(item.name)));
+  assert.ok(!JSON.stringify(evaluated).includes('soil-3.png'));
+  const repeated = await finishedEvaluation((await call('evaluation/runs', { ...request, modelId: fresh.id }, 202)).id);
+  assert.equal(repeated.status, 'complete', JSON.stringify(repeated));
+  assert.equal(repeated.comparisonId, evaluated.comparisonId);
+  assert.equal(repeated.metrics.accuracy, evaluated.metrics.accuracy);
+  await close();
+  await open();
+  assert.deepEqual(await call('evaluation/runs/' + evaluated.id), evaluated);
+  assert.deepEqual(await call('datasets/split/blind-index?folder=' + folder), blind);
+  assert.equal(digest(await readFile(trainedFile)), complete.artifact.sha256);
+
+  await close();
+  const state = JSON.parse(await readFile(statePath, 'utf8'));
+  const plan = state.splits['folder:classification'];
+  assert.equal(plan.blindSeal, evaluated.protocol.referenceSha256);
+  const reference = state.answerKeys[draft.id][0];
+  const row = plan.rows.find((item) => item.id === reference.itemId);
+  const revision = state.annotations[reference.itemId].find((item) => item.version === reference.expected.version);
+  for (const item of [reference.expected, row.annotation, revision])
+    item.fields.identification = 'tampered-reference';
+  await writeFile(statePath, JSON.stringify(state));
+  await open();
+  const denied = await call('evaluation/runs', request, 400);
+  assert.match(denied.error, /reference fingerprint/);
+  assert.deepEqual(await call('evaluation/runs/' + evaluated.id), evaluated);
 });

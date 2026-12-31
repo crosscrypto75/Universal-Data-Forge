@@ -1,3 +1,4 @@
+import { blindSeal, isSealedDigest } from './blind-vault.mjs';
 import { randomUUID } from 'node:crypto';
 import { check, sha } from './dataset-library.mjs';
 import { fingerprint, similar } from './dataset-similarity.mjs';
@@ -191,6 +192,7 @@ export function splitService(library) {
           expected: row.annotation?.status === 'verified' ? row.annotation : null,
         }))
         .sort((a, b) => a.blindId.localeCompare(b.blindId));
+      plan.blindSeal = blindSeal(plan, state.answerKeys[plan.id]);
       return view(plan);
     });
   }
@@ -202,6 +204,7 @@ export function splitService(library) {
     check(plan?.lockedAt, 'Lock the split before exporting training data');
     const records = [];
     for (const row of plan.rows.filter((r) => r.partition === partition)) {
+      check(!isSealedDigest(state, row.sha256), 'Final test bytes are not available in training exports');
       const file = await library.verifySnapshot(row);
       check(file.digest === row.sha256, 'Prepared file has changed');
       records.push({
@@ -241,6 +244,7 @@ export function splitService(library) {
         for (const { row, category } of eligible) {
           if (signal?.aborted) return;
           if (!selected.has(category)) continue;
+          check(!isSealedDigest(await library.state(), row.sha256), 'Final test bytes are not available to training');
           const file = await library.verifySnapshot(row);
           yield { file, id: row.id, category, partition: row.partition };
         }

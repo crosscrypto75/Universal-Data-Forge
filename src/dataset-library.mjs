@@ -198,10 +198,11 @@ export function datasetLibrary(dir, catalog) {
       return { changed: ids.length };
     });
   }
-  async function download(folder, id) {
+  async function download(folder, id, authorize) {
     folder = await canonical(folder);
     const item = (await members(await state(), folder)).find((entry) => entry.id === id);
     check(item && describe(item).status === 'available', 'Unknown dataset file');
+    await authorize?.(item.record.download.sha256);
     return { ...(await file(item)), title: describe(item).title ?? (item.record.download.path ? basename(item.record.download.path) : item.id) };
   }
   async function verifySnapshot(row) {
