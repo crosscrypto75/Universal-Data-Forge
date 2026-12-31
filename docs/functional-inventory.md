@@ -23,3 +23,17 @@ Initial inspection at 89bcb41. Status is per operation. A passing simulated DOM 
 A type descriptor declares ID, labels, accepted extensions and inspection routine. Providers declare supported types and operations. GBIF stays responsible for reviewed eligible image URLs. Local input accepts user-selected bytes only, with explicit authorization for private use. The browser never supplies a server filesystem path. Store bytes under a digest in the private data directory, reference them from dataset manifests and serialize manifest writes with the existing collection queue. Local authorization does not imply a public license. Never execute, render inline, unpack or train on an imported object. Search metadata by dataset, type, format and filename. Serve only verified attachments.
 
 Later batches can add sources independently. Candidate families are iNaturalist for observations, Wikimedia Commons and Openverse for media, GitHub and GitLab for code, Hugging Face for datasets and model artifacts, Zenodo for scientific data, arXiv for papers, OpenStreetMap for geography and licensed 3D catalogs. URL and custom providers must declare permissions, rate limits, rights and network boundaries before activation. AI inference and training connections remain separate.
+
+## Local collection delivery
+
+| Operation | Current status | Evidence |
+| --- | --- | --- |
+| Eleven data type choices, provider filtering, format selector | Functional and tested | Simulated DOM against the running server, with GBIF limited to images and Local accepting all declared types |
+| Select files or a directory through the operating system | Implemented, unverified | Native browser control unavailable. Directory picker is disabled where unsupported |
+| Review selection, confirm rights, import, see progress, search and download | Functional and tested | Simulated DOM with two JSON files and one incompatible text file. Real HTTP uploads, disk writes, name filter and exact downloaded bytes verified |
+| Datasets, Collection and Connectors integration | Functional and tested | Same DOM scenario reopened a local dataset, checked the batch summary and probed local storage |
+| Persistence, deduplication, attachment integrity, disabled source, mixed manifests | Functional and tested | test/local-collection.test.mjs recreates the server and checks file corruption, domain validation and preservation of previous entries |
+| Format inspection | Partial | Small fixtures cover all eleven branches. Binary checks cover signatures or headers only. No full media decoding, model evaluation, compatibility claim or large-file stress test |
+| Stop local import after current item | Implemented, unverified | Separate from tested GBIF stop. Session progress is transient. Committed files survive restart |
+| GBIF after integration | Functional and tested | Live query for bolet returned 12 choices. Bolet de Satan resolved to Rubroboletus satanas and two CC BY results. JPEG preview returned 2,269,982 bytes |
+| Other remote sources and AI operations | Not implemented | Deferred. Storage of model files is independent of model registration and execution |

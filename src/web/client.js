@@ -95,14 +95,10 @@ function update() {
       chosen.length && chosen.length === available.length
         ? t('Désélectionner', 'Clear selection')
         : t('Tout sélectionner', 'Select all');
-    searchButton.disabled ||= [$('gbif'), $('image')].some(
-      (b) => b.getAttribute('aria-pressed') === 'false',
-    );
-    for (const id of ['query', 'limit', 'license', 'folder', 'gbif', 'image', 'lang'])
+    for (const id of ['query', 'limit', 'license', 'folder', 'lang'])
       $(id).disabled = jobActive || searchBusy;
   }
   if (!sourceEnabled) {
-    $('gbif').disabled = true;
     searchButton.disabled = true;
     downloadButton.disabled = true;
   }
@@ -412,16 +408,6 @@ if (query) {
     $('path').textContent =
       './data/' + (folder.value.trim() ? folder.value.trim() + '/' : '') + 'downloads/';
   };
-  for (const id of ['gbif', 'image']) {
-    const b = $(id);
-    b.onclick = () => {
-      b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
-      update();
-      statusEl.textContent = searchButton.disabled
-        ? t('Activez Images et GBIF.', 'Enable Images and GBIF.')
-        : '';
-    };
-  }
   all.onclick = () => {
     const boxes = [...document.querySelectorAll('.photo-select')].filter((el) => !el.disabled);
     const choose = boxes.some((el) => !el.checked);

@@ -86,7 +86,7 @@ if (query) {
   }
   function sync(defaults = false) {
     const active = model.sources.find((s) => s.name === 'GBIF').enabled;
-    if (active !== sourceEnabled) $('gbif').setAttribute('aria-pressed', String(active));
+    localUI.sync(model, defaults);
     sourceEnabled = active;
     $('folders').replaceChildren(
       ...model.datasets.filter((d) => d.folder).map((d) => new Option(d.name, d.folder)),
@@ -113,18 +113,23 @@ if (query) {
     for (const source of model.sources) {
       const block = row(
         source.name,
-        source.available
-          ? t(
-              'Photographies · vérification des licences par image',
-              'Photos · individual license checks',
-            )
-          : t('À venir', 'Coming soon'),
+        source.name === 'Local'
+          ? t('Fichiers et dossiers privés', 'Private files and folders') +
+              ' · ' +
+              source.types.length +
+              ' formats / types'
+          : source.available
+            ? t(
+                'Photographies · vérification des licences par image',
+                'Photos · individual license checks',
+              )
+            : t('À venir', 'Coming soon'),
       );
       button(
         block,
         source.enabled ? t('Désactiver', 'Disable') : t('Activer', 'Enable'),
         () => save({ action: 'source', name: source.name, enabled: !source.enabled }),
-        !source.available || jobActive || searchBusy,
+        !source.available || jobActive || searchBusy || localUI.busy,
       );
       if (source.available) {
         const result = el('p');
@@ -203,18 +208,18 @@ if (query) {
     );
   }
   function replay(entry) {
-    if (jobActive || searchBusy || !sourceEnabled)
+    if (jobActive || searchBusy || localUI.busy || !sourceEnabled)
       throw Error(
         t('Vérifiez la source et les tâches en cours.', 'Check source and active tasks.'),
       );
-    query.value = entry.sample?'':entry.query;
+    query.value = entry.sample ? '' : entry.query;
     if (entry.limit) $('limit').value = entry.limit;
     if (entry.license) $('license').value = entry.license;
     if (entry.folder !== undefined) {
       folder.value = entry.folder;
       folder.oninput();
     }
-    for (const id of ['gbif', 'image']) $(id).setAttribute('aria-pressed', 'true');
+    localUI.choose('image', 'GBIF');
     update();
     location.hash = 'home';
     searchButton.click();
@@ -278,7 +283,7 @@ if (query) {
               (d.downloaded || 0) +
               ' / ' +
               (d.count || 0) +
-              t(' photos au manifeste', ' photos in manifest')
+              t(' fichiers au manifeste', ' files in manifest')
           : t(
               'Le dossier sera créé au premier téléchargement.',
               'The first download creates the folder.',
@@ -301,11 +306,28 @@ if (query) {
         ...model.projects.map((p) => [p.id, p.name]),
       ]);
       if (!d) continue;
-      button(block, t('Collecter ici', 'Collect here'), () => {
-        folder.value = d.folder;
-        folder.oninput();
-        location.hash = 'home';
-      });
+      button(
+        block,
+        t('Collecter ici', 'Collect here'),
+        () => {
+          folder.value = d.folder;
+          localUI.destination(d.folder);
+          folder.oninput();
+          location.hash = 'home';
+        },
+        localUI.busy || jobActive,
+      );
+      if (model.sources.some((s) => s.name === 'Local' && s.enabled) && d.localTypes?.length)
+        button(
+          block,
+          t('Voir les fichiers locaux', 'Browse local files'),
+          () => {
+            localUI.destination(d.folder);
+            localUI.choose(d.localTypes[0], 'Local');
+            location.hash = 'home';
+          },
+          localUI.busy,
+        );
       if (d.count !== undefined) {
         const link = el('a', t('Exporter le manifeste', 'Export manifest'));
         link.href = '/api/manifest?folder=' + encodeURIComponent(d.folder);
@@ -317,25 +339,45 @@ if (query) {
   async function collection(version) {
     const list = await api('jobs');
     if (version !== revision) return;
-    const block = row(
-      t('Sélection actuelle', 'Current selection'),
-      selected.size + ' · ./data/' + folder.value + '/downloads/',
-    );
-    button(block, t('Modifier la sélection', 'Edit selection'), () => {
-      location.hash = 'home';
-    });
-    button(
-      block,
-      t('Télécharger', 'Download'),
-      async () => {
-        await downloadButton.onclick();
-        if (!jobActive) notice.textContent = statusEl.textContent;
-        show();
-      },
-      downloadButton.disabled,
-    );
-    button(block, t('Actualiser', 'Refresh'), () => navigate());
-    if (!list.length)
+    const localMode = $('provider').value === 'Local';
+    if (localMode) {
+      const summary = row(
+        t('Import local', 'Local import'),
+        $('local-folder').value + ' · ' + $('local-count').textContent,
+      );
+      summary.append(el('pre', $('local-report').textContent));
+      button(summary, t('Voir la sélection locale', 'View local selection'), () => {
+        location.hash = 'home';
+      });
+      if (localUI.busy && !$('halt-import').hidden)
+        button(
+          summary,
+          t('Arrêter après le fichier en cours', 'Stop after current file'),
+          () => $('halt-import').click(),
+          $('halt-import').disabled,
+        );
+    }
+    if (!localMode && sourceEnabled) {
+      const block = row(
+        t('Sélection actuelle GBIF', 'Current GBIF selection'),
+        selected.size + ' · ./data/' + folder.value + '/downloads/',
+      );
+      button(block, t('Modifier la sélection', 'Edit selection'), () => {
+        location.hash = 'home';
+      });
+      button(
+        block,
+        t('Télécharger', 'Download'),
+        async () => {
+          await downloadButton.onclick();
+          if (!jobActive) notice.textContent = statusEl.textContent;
+          show();
+        },
+        downloadButton.disabled,
+      );
+    }
+    button(panel, t('Actualiser', 'Refresh'), () => navigate());
+    if (!list.length && !localMode)
       panel.append(el('p', t('Aucune tâche dans cette session.', 'No jobs this session.')));
     for (const job of list) {
       const failed = job.results.filter((r) => r.error).length;
@@ -384,7 +426,8 @@ if (query) {
       if (job.status !== 'running')
         button(card, t('Rechercher à nouveau', 'Review again'), () => replay(job), !sourceEnabled);
     }
-    if (jobActive || list.some((j) => j.status === 'running')) timer = setTimeout(show, 1000);
+    if (localUI.busy || jobActive || list.some((j) => j.status === 'running'))
+      timer = setTimeout(show, 1000);
   }
   const views = { collection, connectors, preferences, datasets, history: historyView, projects };
   function show() {
@@ -402,11 +445,7 @@ if (query) {
         if (!panel.hidden) panel.append(el('h1', a.textContent));
       } else a.removeAttribute('aria-current');
     }
-    if (!sourceEnabled && route === 'home')
-      notice.textContent = t(
-        'GBIF est désactivé dans Connecteurs.',
-        'GBIF is disabled in Connectors.',
-      );
+
     if (!panel.hidden) Promise.resolve(views[route](version)).catch(report);
   }
   async function navigate() {
@@ -421,14 +460,15 @@ if (query) {
       sync(initial);
       show();
       if (!panel.hidden) panel.focus({ preventScroll: true });
-      else if (!initial) query.focus({ preventScroll: true });
+      else if (!initial)
+        ($('provider').value === 'Local' ? $('local-query') : query).focus({ preventScroll: true });
     } catch (error) {
       report(error);
     }
   }
   window.addEventListener('hashchange', navigate);
   window.addEventListener('ufd:idle', () => {
-    if (['connectors', 'history', 'collection'].includes(route)) navigate();
+    if (['connectors', 'history', 'collection', 'datasets'].includes(route)) navigate();
   });
   let appearanceQueue = Promise.resolve();
   function storeAppearance() {
@@ -454,7 +494,10 @@ if (query) {
   });
   $('lang').addEventListener('click', storeAppearance);
   $('lang').addEventListener('click', () => {
-    if (model) show();
+    if (model) {
+      localUI.sync(model, false);
+      show();
+    }
   });
   navigate();
 }

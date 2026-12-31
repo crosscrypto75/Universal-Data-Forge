@@ -104,6 +104,9 @@ export function workspace(dir, registry, persist = true) {
         item = { folder, name: folder || './data', project: '' };
         datasets.push(item);
       }
+      item.localTypes = [
+        ...new Set(data.records.filter((r) => r.source === 'Local').map((r) => r.type)),
+      ];
       item.count = data.records.length;
       item.downloaded = data.records.filter((r) => r.download?.sha256).length;
     }

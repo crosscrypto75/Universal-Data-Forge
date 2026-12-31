@@ -18,7 +18,12 @@ import {
 const MAX = 50;
 const asset = (file) => readFile(new URL('./web/' + file, import.meta.url), 'utf8');
 const styles = await asset('style.css'),
-  client = (await asset('client.js')) + '\n' + (await asset('views.js'));
+  client =
+    (await asset('client.js')) +
+    '\n' +
+    (await asset('local.js')) +
+    '\n' +
+    (await asset('views.js'));
 const html = (await asset('index.html'))
   .replace('/*styles*/', () => styles)
   .replace('/*client*/', () => client);

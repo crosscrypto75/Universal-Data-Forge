@@ -67,3 +67,5 @@ nav{flex-wrap:wrap}#module{max-width:950px;margin:auto}#module article{backgroun
 #planned button{display:block;width:100%;margin:4px 0}#planned{padding:0 10px}#module:focus{outline:none}@media(max-width:1120px){aside.glass{flex-wrap:wrap}#planned{margin:8px}}
 
 .taxon-choices{grid-column:1/-1;display:grid;gap:8px}.taxon-choices button{text-align:left;padding:10px 14px;overflow-wrap:anywhere}
+
+.type-picker{display:flex;align-items:end;gap:14px;flex-wrap:wrap;margin:15px 0}.type-picker label{display:grid;gap:5px;max-width:100%}.type-picker select,.type-picker input{width:auto;max-width:100%}.type-picker option{background:var(--panel)}.type-picker a,#local-panel a{color:var(--accent)}#local-panel fieldset,#local-results article{border:0;background:var(--panel);padding:16px;border-radius:16px;min-width:0;margin:10px 0;overflow-wrap:anywhere}#local-review,#local-report{max-height:220px;overflow:auto;overflow-wrap:anywhere}#local-panel input[type=checkbox]{width:19px;flex:none}#local-panel label{overflow-wrap:anywhere}#local-panel button{margin:4px}#local-report{white-space:pre-wrap}#local-limit{width:95px}
