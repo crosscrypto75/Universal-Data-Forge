@@ -28,6 +28,24 @@ async function header(path) {
     await fh.close();
   }
 }
+export const mediaTypes = {
+  audio: { wav: 'audio/wav', flac: 'audio/flac', mp3: 'audio/mpeg', ogg: 'audio/ogg', oga: 'audio/ogg', opus: 'audio/ogg' },
+  video: { mp4: 'video/mp4', webm: 'video/webm', ogv: 'video/ogg' },
+};
+
+export function matchesMediaHeader(type, extension, b) {
+  const ogg = b.subarray(0, 4).toString('latin1') === 'OggS';
+  if (type === 'video') {
+    if (extension === 'mp4') return b.toString('latin1', 4, 8) === 'ftyp';
+    if (extension === 'webm') return b.subarray(0, 4).toString('hex') === '1a45dfa3' && b.includes('webm');
+    return extension === 'ogv' && ogg && b.includes('theora');
+  }
+  if (extension === 'wav') return b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE';
+  if (extension === 'flac') return b.toString('latin1', 0, 4) === 'fLaC';
+  if (extension === 'mp3') return b.toString('latin1', 0, 3) === 'ID3' || (b[0] === 255 && (b[1] & 224) === 224);
+  return ogg && (b.includes('OpusHead') || b.includes('vorbis') || b.includes('Speex   ') || b.includes('FLAC'));
+}
+
 const MiB = 1024 ** 2;
 function type(fr, en, extensions, inspect, maxBytes = 16 * MiB) {
   return { fr, en, extensions: extensions.split(' '), inspect, maxBytes };
@@ -49,14 +67,9 @@ export const types = {
   video: type(
     'Vidéos',
     'Video',
-    'mp4 webm',
+    Object.keys(mediaTypes.video).join(' '),
     async (path, ext) => {
-      const b = await header(path);
-      requireFormat(
-        ext === 'mp4'
-          ? b.toString('latin1', 4, 8) === 'ftyp'
-          : b.subarray(0, 4).toString('hex') === '1a45dfa3' && b.includes('webm'),
-      );
+      requireFormat(matchesMediaHeader('video', ext, await header(path)));
       return { container: ext };
     },
     2048 * MiB,
@@ -64,16 +77,9 @@ export const types = {
   audio: type(
     'Audio',
     'Audio',
-    'wav flac mp3',
+    Object.keys(mediaTypes.audio).join(' '),
     async (path, ext) => {
-      const b = await header(path);
-      requireFormat(
-        ext === 'wav'
-          ? b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WAVE'
-          : ext === 'flac'
-            ? b.toString('latin1', 0, 4) === 'fLaC'
-            : b.toString('latin1', 0, 3) === 'ID3' || (b[0] === 255 && (b[1] & 224) === 224),
-      );
+      requireFormat(matchesMediaHeader('audio', ext, await header(path)));
       return { container: ext };
     },
     512 * MiB,

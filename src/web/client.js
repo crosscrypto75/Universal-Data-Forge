@@ -193,10 +193,26 @@ function render() {
       media.className = 'photo-media';
       card.append(media);
       const safe = r.eligibility === 'eligible' && r.mediaUrl;
-      if (r.source === 'Hugging Face') {
+      if (safe && ['audio', 'video'].includes(r.type)) {
+        if (r.size > 10_000_000) {
+          media.textContent = t('Fichier trop volumineux pour un aper\u00e7u', 'File too large to preview');
+        } else {
+          const player = document.createElement(r.type);
+          player.controls = true;
+          player.preload = 'none';
+          player.setAttribute('aria-label', r.title);
+          if (r.type === 'video') player.width = 320;
+          player.src = '/api/previews/' + encodeURIComponent(r.photoId) + '?searchId=' + encodeURIComponent(searchId);
+          player.addEventListener('error', () => {
+            player.remove();
+            media.textContent = t('Aper\u00e7u indisponible', 'Preview unavailable');
+          }, { once: true });
+          media.append(player);
+        }
+      } else if (r.source === 'Hugging Face') {
         media.textContent = r.extension ? '.' + r.extension + ' · ' + formatBytes(r.size) : t('Référence distante', 'Remote reference');
       } else if (r.extension) {
-        media.textContent = '.' + r.extension + ' - ' + r.size + ' B';
+        media.textContent = '.' + r.extension + (r.size ? ' - ' + formatBytes(r.size) : '');
       } else if (safe) {
         const image = document.createElement('img');
         image.src =

@@ -68,3 +68,9 @@ Model compatibility is inferred conservatively. GGUF is listed for inference, ot
 Search by keywords or Zenodo DOI. Available in Documents, Structured data, Text, Source code, Files, Geography and 3D models. Published open files are checked against their declared license, byte count and source checksum. UFD computes SHA-256 and stores DOI, authors, publication date, version and source URL with each acquisition. Archives are stored as opaque files. The preview and download controls do not unpack or execute them.
 
 Verified via the running server and a restart. Collected iris.csv (4,177 bytes, CC BY 4.0), arquivo.pdf (214,015 bytes, CC BY 4.0), and a ZIP deposit (253,440 bytes, MIT). The files matched their published checksums and locally recorded SHA-256 after restart. The browser interface and the remaining extensions await individual live verification.
+
+## Remote audio and video
+
+The Audio selector offers Wikimedia Commons and Openverse. Video offers Wikimedia Commons. Commons also accepts an exact File: title when searching audio or video. Inline players request media through the existing reviewed preview endpoint with range support. A preview is capped at 10 MB and a download at 20 MiB. Supported formats are WAV, FLAC, MP3, Ogg audio and Opus for audio, and WebM, MP4 and Ogg Theora for video, subject to the format exposed by the source and browser playback support.
+
+Verified through the running server. A request for the first 64 bytes of each preview returned HTTP 206 with the expected MIME type. Collected Commons Thunder Sound.flac (7,015,683 bytes, CC BY-SA 4.0), Commons Bounce-ball.webm (39,243 bytes, CC BY-SA 4.0) and Openverse Thunder (143,493 bytes, CC BY 3.0). Confirmed each file SHA-256 and preserved attribution after restarting the server. Commons video keyword search returned a temporary upstream overload, so the video test used the exact file title. Native browser playback remains unverified.

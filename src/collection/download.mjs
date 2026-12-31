@@ -222,7 +222,7 @@ async function downloadToDestination(record, { fetchImpl = fetch, fs = defaultFs
     const digest = hash.digest('hex');
     if (typed) {
       try {
-        if (!(types[record.type].extensions.includes('*') || types[record.type].extensions.includes(record.extension)) || total !== record.size)
+        if (!(types[record.type].extensions.includes('*') || types[record.type].extensions.includes(record.extension)) || (Number.isSafeInteger(record.size) && total !== record.size))
           throw new Error('File format or size differs from the reviewed metadata');
         await types[record.type].inspect(temp, record.extension, total);
         if (sourceMd5 && sourceMd5.digest('hex') !== record.expectedMd5)

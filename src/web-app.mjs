@@ -1,5 +1,5 @@
 import { localConnector } from './connectors/local.mjs';
-import { descriptors } from './collection/types.mjs';
+import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
 import { largeDownload } from './connectors/hugging-face.mjs';
 import { maxCodeBytes } from './connectors/github.mjs';
@@ -286,9 +286,12 @@ export function createUfdServer({
           classifyRecordLicense(record) !== 'eligible'
         )
           return json(res, 404, { error: 'preview is not eligible' });
+        const playbackMime = mediaTypes[record.type]?.[record.extension];
+        if (playbackMime && record.size > 10_000_000)
+          return json(res, 413, { error: 'Preview exceeds the 10 MB limit' });
         const response = await provider.rateLimitedFetch(
           record.mediaUrl,
-          { headers: { accept: 'image/png,image/jpeg,image/gif,image/webp' } },
+          { headers: { accept: playbackMime ? playbackMime + ',application/ogg,application/octet-stream' : 'image/png,image/jpeg,image/gif,image/webp' } },
           (currentUrl, request) => {
             if (request.redirected)
               throw new Error('preview source redirected; refusing unverifiable attribution');
@@ -308,9 +311,13 @@ export function createUfdServer({
           .toLowerCase();
         if (
           !response.ok ||
-          !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType)
-        )
-          return json(res, 502, { error: 'source did not return a supported raster image' });
+          !(playbackMime
+            ? (mediaType?.startsWith(record.type + '/') || ['application/ogg', 'application/octet-stream'].includes(mediaType))
+            : ['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType))
+        ) {
+          await response.body?.cancel();
+          return json(res, 502, { error: playbackMime ? 'source did not return a supported media format' : 'source did not return a supported raster image' });
+        }
         const reader = response.body?.getReader();
         if (!reader) return json(res, 502, { error: 'image response has no body' });
         const chunks = [];
@@ -329,13 +336,26 @@ export function createUfdServer({
         } finally {
           reader.releaseLock();
         }
-        res.writeHead(200, {
-          'content-type': response.headers.get('content-type'),
-          'content-length': String(size),
+        const content = Buffer.concat(chunks);
+        if (playbackMime && !matchesMediaHeader(record.type, record.extension, content.subarray(0, 64)))
+          return json(res, 502, { error: 'media does not match the reviewed format' });
+        const range = playbackMime ? /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? '') : null;
+        const start = range ? Number(range[1]) : 0;
+        const end = range?.[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+        if (range && (start >= size || start > end)) {
+          res.writeHead(416, { 'content-range': 'bytes */' + size });
+          return res.end();
+        }
+        const payload = range ? content.subarray(start, end + 1) : content;
+        res.writeHead(range ? 206 : 200, {
+          'content-type': playbackMime ?? response.headers.get('content-type'),
+          'content-length': String(payload.length),
+          ...(playbackMime ? { 'accept-ranges': 'bytes' } : {}),
+          ...(range ? { 'content-range': 'bytes ' + start + '-' + end + '/' + size } : {}),
           'cache-control': 'no-store',
           'x-content-type-options': 'nosniff',
         });
-        res.end(Buffer.concat(chunks));
+        res.end(payload);
         return;
       }
       if (req.method === 'POST' && url.pathname === '/api/downloads') {
