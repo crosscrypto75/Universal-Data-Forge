@@ -1,4 +1,5 @@
 import { huggingFaceAdapter } from './hugging-face.mjs';
+import { zenodoAdapter } from './zenodo.mjs';
 import { githubAdapter } from './github.mjs';
 import { mediaAdapter } from './media.mjs';
 import { descriptors } from '../collection/types.mjs';
@@ -68,6 +69,7 @@ export function registryFor(gbif, local, fetchImpl) {
     ['iNaturalist', null],
     ['GitHub', githubAdapter(fetchImpl)],
     ['Hugging Face', huggingFaceAdapter(fetchImpl)],
+    ['Zenodo', zenodoAdapter(fetchImpl)],
     ['Wikimedia Commons', mediaAdapter('Wikimedia Commons', fetchImpl)],
     ['Openverse', mediaAdapter('Openverse', fetchImpl)],
   ]);

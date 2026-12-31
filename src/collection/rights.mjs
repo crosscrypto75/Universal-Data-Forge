@@ -7,5 +7,7 @@ export function classifyRecordLicense({ source, type, license }) {
       : 'pending';
   if (source === 'Hugging Face' && ['mit', 'apache-2.0', 'bsd-2-clause', 'bsd-3-clause', 'isc'].includes(license))
     return 'eligible';
+  if (source === 'Zenodo' && ['mit', 'mit-license', 'apache-2.0', 'bsd-2-clause', 'bsd-3-clause', 'isc'].includes(license))
+    return 'eligible';
   return classifyLicense(license);
 }

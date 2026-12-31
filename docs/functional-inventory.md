@@ -62,3 +62,9 @@ A simulated DOM against the live Node server searched both public services for l
 | Model downloads, private access and large download confirmation | Implemented | Public model file listing verified. Private repos require a scoped read token in UFD_HF_TOKEN. No private or large download was used in the live check. Native browser flow remains unverified. |
 
 Model compatibility is inferred conservatively. GGUF is listed for inference, other artifacts and repository references have unknown compatibility. UFD does not assert trainability from tags or file extensions alone. No model or dataset code is executed. The catalog currently lists at most five matching repositories and review is bounded by the result limit. The existing data root and destination subfolder are used for downloads. Confirmation is required at 100 MiB for the whole selection.
+
+## Zenodo
+
+Search by keywords or Zenodo DOI. Available in Documents, Structured data, Text, Source code, Files, Geography and 3D models. Published open files are checked against their declared license, byte count and source checksum. UFD computes SHA-256 and stores DOI, authors, publication date, version and source URL with each acquisition. Archives are stored as opaque files. The preview and download controls do not unpack or execute them.
+
+Verified via the running server and a restart. Collected iris.csv (4,177 bytes, CC BY 4.0), arquivo.pdf (214,015 bytes, CC BY 4.0), and a ZIP deposit (253,440 bytes, MIT). The files matched their published checksums and locally recorded SHA-256 after restart. The browser interface and the remaining extensions await individual live verification.

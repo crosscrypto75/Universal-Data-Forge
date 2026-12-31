@@ -101,6 +101,7 @@ function remoteSource(name) {
   const bio = name === 'GBIF';
   const code = name === 'GitHub';
   const hf = name === 'Hugging Face';
+  const zenodo = name === 'Zenodo';
   const filters = $('hf-filters');
   if (filters) filters.hidden = !hf;
   if (hf) {
@@ -115,11 +116,11 @@ function remoteSource(name) {
   for (const option of license.options) {
     option.disabled = (code || hf) && ['cc0', 'by', 'by-sa'].includes(option.value);
     if (option.value === 'eligible')
-      option.textContent = (code || hf) ? t('Licences permissives', 'Permissive licenses') : 'CC0, CC BY, CC BY-SA';
+      option.textContent = (code || hf || zenodo) ? t('Licences admissibles', 'Eligible licenses') : 'CC0, CC BY, CC BY-SA';
   }
   if (license.selectedOptions[0]?.disabled) license.value = 'eligible';
   $('species-help').hidden = !bio;
-  query.placeholder = hf ? t('Nom du dépôt ou mots-clés', 'Repository name or keywords') : code ? t('Ex. lodash/lodash ou utilitaire JavaScript', 'Try lodash/lodash or JavaScript utility') : bio
+  query.placeholder = zenodo ? t('Mots-cl\u00e9s ou DOI Zenodo', 'Keywords or Zenodo DOI') : hf ? t('Nom du dépôt ou mots-clés', 'Repository name or keywords') : code ? t('Ex. lodash/lodash ou utilitaire JavaScript', 'Try lodash/lodash or JavaScript utility') : bio
     ? t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms')
     : t('Ex. phare, architecture, océan', 'Try lighthouse, architecture, ocean');
   $('limit').max = name === 'Openverse' ? 20 : 50;
@@ -148,7 +149,7 @@ function remoteSource(name) {
 function update() {
   searchButton.disabled = jobActive || searchBusy;
   const chosen = [...selected];
-  selectionCount.textContent = activeSource === 'Hugging Face' && chosen.length
+  selectionCount.textContent = ['Hugging Face', 'Zenodo'].includes(activeSource) && chosen.length
     ? chosen.length + ' · ' + formatBytes(selectedBytes()) : chosen.length;
   if ($('hf-filters')) $('hf-filters').disabled = searchBusy || jobActive;
   downloadButton.disabled = jobActive || searchBusy || chosen.length === 0;
@@ -194,7 +195,7 @@ function render() {
       const safe = r.eligibility === 'eligible' && r.mediaUrl;
       if (r.source === 'Hugging Face') {
         media.textContent = r.extension ? '.' + r.extension + ' · ' + formatBytes(r.size) : t('Référence distante', 'Remote reference');
-      } else if (r.type === 'code') {
+      } else if (r.extension) {
         media.textContent = '.' + r.extension + ' - ' + r.size + ' B';
       } else if (safe) {
         const image = document.createElement('img');
@@ -242,7 +243,7 @@ function render() {
       meta.textContent =
         (r.license || t('Licence en attente', 'License pending')) +
         ' · ' +
-        (r.type === 'image' || r.type === 'code' || r.source === 'Hugging Face'
+        (r.type === 'image' || r.extension || r.source === 'Hugging Face'
           ? r.source
           : t('Identification non vérifiée', 'Unverified identification'));
       body.append(name, meta);
@@ -250,6 +251,12 @@ function render() {
       author.className = 'photo-meta';
       author.textContent = r.creator ?? r.author ?? t('Auteur inconnu', 'Unknown author');
       body.append(author);
+      if (r.source === 'Zenodo') {
+        const details = document.createElement('div');
+        details.className = 'photo-meta';
+        details.textContent = [r.doi, r.version, r.publicationDate].filter(Boolean).join(' \u00b7 ');
+        body.append(details);
+      }
       if (r.source === 'Hugging Face') {
         const details = document.createElement('div');
         details.className = 'photo-meta';
@@ -495,7 +502,7 @@ downloadButton.onclick = async () => {
   if (photoIds.length === 0) return;
   const bytes = selectedBytes();
   let confirmedBytes;
-  if (activeSource === 'Hugging Face' && bytes >= 100 * 1024 * 1024) {
+  if (['Hugging Face', 'Zenodo'].includes(activeSource) && bytes >= 100 * 1024 * 1024) {
     if (!window.confirm(t('Confirmer le téléchargement de ', 'Confirm download of ') + formatBytes(bytes) + '?')) return;
     confirmedBytes = bytes;
   }

@@ -193,7 +193,7 @@ export function createUfdServer({
           !(await catalog.enabled(source)) ||
           !registry.get(source)?.search ||
           !registry.get(source).types.includes(type) ||
-          (type === 'code' && !['all', 'eligible'].includes(license))
+          (source === 'GitHub' && !['all', 'eligible'].includes(license))
         )
           return json(res, 400, { error: 'Invalid search options' });
         const { client: provider, search: searchSource } = registry.get(source);
@@ -207,8 +207,8 @@ export function createUfdServer({
           }
         }
         const acceptLicense = (value) => {
-          if (type === 'code') return classifyRecordLicense({ source, type, license: value }) === 'eligible';
-          if (source === 'Hugging Face' && license === 'eligible')
+          if (source === 'GitHub') return classifyRecordLicense({ source, type, license: value }) === 'eligible';
+          if (['Hugging Face', 'Zenodo'].includes(source) && license === 'eligible')
             return classifyRecordLicense({ source, type, license: value }) === 'eligible';
           return accepts(license, value);
         };
@@ -371,7 +371,7 @@ export function createUfdServer({
               'License changed since this search; run a new search and review the current license',
           });
         const totalSize = selected.reduce((total, record) => total + (record.size ?? 0), 0);
-        if (search.source === 'Hugging Face' && totalSize >= largeDownload && input.confirmedBytes !== totalSize)
+        if (['Hugging Face', 'Zenodo'].includes(search.source) && totalSize >= largeDownload && input.confirmedBytes !== totalSize)
           return json(res, 409, { error: 'Large download requires confirmation', totalSize });
         const folder = input.folder ?? '';
         const root = await datasetRoot(dataDir, folder);
@@ -507,7 +507,7 @@ export function createUfdServer({
                           'record license is unknown or pending and cannot be downloaded',
                         );
                     }),
-                  ...(record.source === 'Hugging Face' ? { maxBytes: record.size } :
+                  ...(['Hugging Face', 'Zenodo'].includes(record.source) ? { maxBytes: record.size } :
                     record.type === 'code' ? { maxBytes: maxCodeBytes } : {}),
                   deduper,
                 });
