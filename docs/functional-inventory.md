@@ -56,10 +56,11 @@ A simulated DOM against the live Node server searched both public services for l
 
 | Operation | Status | Evidence |
 | --- | --- | --- |
-| Public connection check and repository lookup | Verified via HTTP API | Live model and dataset queries. Safetensors, CSV and SPDX license filters used in the live request. Keyword, task and architecture filters await live verification. |
+| Public connection check and repository lookup | Verified via HTTP API | Live model and dataset queries. Safetensors, CSV and SPDX license filters used in the live request. Keyword and license filtering also located public Apache-2.0 model artifacts. Task and architecture filters await individual live verification. |
 | Model reference and restart | Verified via HTTP API | Referenced hf-internal-testing/tiny-random-bert at the returned revision. The service refused to download its weights because the license was unknown. Reference survived restart. |
 | Select, download and register dataset | Verified via HTTP API | Acquired fka/awesome-chatgpt-prompts/prompts.csv under CC0. Verified all 12,473,638 bytes and upstream SHA-256 after restart, along with acquisition revision and dataset membership. |
-| Model downloads, private access and large download confirmation | Implemented | Public model file listing verified. Private repos require a scoped read token in UFD_HF_TOKEN. No private or large download was used in the live check. Native browser flow remains unverified. |
+| Model download and registration | Verified via HTTP API | Collected llamafactory/tiny-random-Llama-3-lora/adapter_model.safetensors under Apache-2.0. Verified 27,024 bytes, SHA-256 3d847e8176895188580205290135a2b4a013afdadb091a7e5ccf1b08845ee68d and model manager entry after restart. |
+| Private access and large download confirmation | Implemented | Private repositories require a scoped read token in UFD_HF_TOKEN. Request tests verify that the token is stripped before CDN access. Private collection, large downloads and native browser interaction remain unverified. |
 
 Model compatibility is inferred conservatively. GGUF is listed for inference, other artifacts and repository references have unknown compatibility. UFD does not assert trainability from tags or file extensions alone. No model or dataset code is executed. The catalog currently lists at most five matching repositories and review is bounded by the result limit. The existing data root and destination subfolder are used for downloads. Confirmation is required at 100 MiB for the whole selection.
 
