@@ -44,3 +44,7 @@ Start with local disk roots. Add configurable volume mappings, private self-host
 ## Remote image providers
 
 The shared HTTP connector in src/connectors/http.mjs applies the public IP policy, DNS pinning, timeouts, rate limits and provider cooldown. GBIF, Wikimedia Commons and Openverse use it. The two keyword providers in src/connectors/media.mjs normalize raster metadata and reconcile claims by media URL before filtering. The registry associates a reviewed search with its provider. Source changes clear selection, and replay selects the original provider. The existing collection pipeline verifies downloaded image signatures and keeps attribution snapshots. A probe never replaces the reviewed claims.
+
+## Dataset membership layer
+
+src/dataset-library.mjs resolves memberships over existing manifests. An item ID binds its origin folder and immutable collection identifier. Attachments store that origin and the reviewed digest. One atomic membership update handles both sides of a move. Removals affect membership only. Acquisition manifests remain the source for provenance, recoverable paths and rights. The dataset API accepts only known folders and item IDs. File reads resolve the acquired path within the data root and verify byte length and SHA-256 before returning an attachment.

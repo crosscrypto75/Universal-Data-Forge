@@ -333,22 +333,13 @@ if (query) {
           },
           localUI.busy,
         );
-      if (d.count !== undefined) {
-        const collected = el('div');
-        collected.hidden = true;
-        button(block, t('Fichiers collectés', 'Collected files'), async () => {
-          if (!collected.hidden) { collected.hidden = true; return; }
-          const manifest = await api('manifest?folder=' + encodeURIComponent(d.folder));
-          collected.replaceChildren(...manifest.records.filter((item) => item.download?.sha256)
-            .map((item) => el('p', [item.title ?? item.filename ?? item.photoId, item.license, item.download.path].filter(Boolean).join(' · '))));
-          collected.hidden = false;
-        });
-        block.append(collected);
-        const link = el('a', t('Exporter le manifeste', 'Export manifest'));
-        link.href = '/api/manifest?folder=' + encodeURIComponent(d.folder);
-        link.download = 'manifest.json';
-        block.append(link);
-      }
+      const library = buildDatasetLibrary({ api, el, button, report, folder: d.folder, destinations: model.datasets });
+      library.area.hidden = true;
+      button(block, t('Ouvrir le dataset', 'Open dataset'), async () => {
+        library.area.hidden = !library.area.hidden;
+        if (!library.area.hidden) await library.refresh();
+      });
+      block.append(library.area);
     }
   }
   async function collection(version) {

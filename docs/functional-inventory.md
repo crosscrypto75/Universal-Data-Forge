@@ -75,3 +75,9 @@ Verified via the running server and a restart. Collected iris.csv (4,177 bytes, 
 The Audio selector offers Wikimedia Commons and Openverse. Video offers Wikimedia Commons. Commons also accepts an exact File: title when searching audio or video. Inline players request media through the existing reviewed preview endpoint with range support. A preview is capped at 10 MB and a download at 20 MiB. Supported formats are WAV, FLAC, MP3, Ogg audio and Opus for audio, and WebM, MP4 and Ogg Theora for video, subject to the format exposed by the source and browser playback support.
 
 Verified through the running server. A request for the first 64 bytes of each preview returned HTTP 206 with the expected MIME type. Collected Commons Thunder Sound.flac (7,015,683 bytes, CC BY-SA 4.0), Commons Bounce-ball.webm (39,243 bytes, CC BY-SA 4.0) and Openverse Thunder (143,493 bytes, CC BY 3.0). Confirmed each file SHA-256 and preserved attribution after restarting the server. Commons video keyword search returned a temporary upstream overload, so the video test used the exact file title. Native browser playback remains unverified.
+
+## Dataset Engine V1 membership
+
+Open a dataset to list its effective membership across sources. Filter by type, format, license, source and acquisition status. Select one or more entries to attach, move or remove. The dataset manifest export lists verified digests, rights, and provenance without absolute storage paths. The older acquisition manifest remains a separate record of original collection activity.
+
+Verified through the running server with a private text import and a realistic downloaded CSV fixture. Membership operations survived restart, neither attach nor move created another byte copy, and removal preserved references in other datasets. A corrupted file failed download verification. Cross-origin mutations and unknown destinations were refused. Native browser interaction remains unverified.

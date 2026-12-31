@@ -1,3 +1,6 @@
+import { datasetLibrary } from './dataset-library.mjs';
+import { createReadStream } from 'node:fs';
+import { pipeline as streamPipeline } from 'node:stream/promises';
 import { localConnector } from './connectors/local.mjs';
 import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
@@ -26,6 +29,7 @@ const styles = await asset('style.css'),
     '\n' +
     (await asset('local.js')) +
     '\n' +
+    (await asset('dataset-library.js')) + '\n' +
     (await asset('views.js'));
 const html = (await asset('index.html'))
   .replace('/*styles*/', () => styles)
@@ -78,6 +82,7 @@ export function createUfdServer({
       fetchImpl,
     ),
     catalog = workspace(dataDir, registry, persistWorkspace),
+    library = datasetLibrary(dataDir, catalog),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
@@ -133,6 +138,27 @@ export function createUfdServer({
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
+      }
+      if (url.pathname === '/api/datasets/files' && req.method === 'GET') {
+        return json(res, 200, await library.list(url.searchParams.get('folder'), Object.fromEntries(url.searchParams)));
+      }
+      if (url.pathname === '/api/datasets/membership' && req.method === 'POST') {
+        return json(res, 200, await library.move(await body(req)));
+      }
+      if (url.pathname === '/api/datasets/export' && req.method === 'GET') {
+        const data = await library.list(url.searchParams.get('folder'));
+        res.setHeader('content-disposition', 'attachment; filename="dataset-manifest.json"');
+        return json(res, 200, data);
+      }
+      if (url.pathname === '/api/datasets/file' && req.method === 'GET') {
+        const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'));
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream', 'content-length': String(entry.bytes),
+          'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
+          'content-security-policy': "default-src 'none'; sandbox",
+          'content-disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(entry.title).replaceAll("'", '%27'),
+        });
+        return await streamPipeline(createReadStream(entry.path), res);
       }
       if (req.method === 'POST' && url.pathname === '/api/connectors/check') {
         const { source } = await body(req);
