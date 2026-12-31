@@ -1,0 +1,400 @@
+const $ = (id) => document.querySelector('#' + id);
+let english = false;
+const t = (fr, en) => (english ? en : fr);
+const folder = $('folder'),
+  query = $('query'),
+  all = $('all');
+
+const sidebar = document.querySelector('#sidebar'),
+  sidebarToggle = document.querySelector('#sidebar-toggle'),
+  floating = document.querySelector('#floating-progress'),
+  floatingState = document.querySelector('#floating-state'),
+  floatingFill = document.querySelector('#floating-fill'),
+  floatingPercent = document.querySelector('#floating-percent'),
+  gauge = document.querySelector('#progress-gauge'),
+  statusEl = document.querySelector('#status'),
+  rowsEl = document.querySelector('#gallery'),
+  downloadButton = document.querySelector('#download'),
+  searchButton = document.querySelector('#search'),
+  themeButton = document.querySelector('#theme'),
+  jobDetails = document.querySelector('#job-details'),
+  resultsEl = document.querySelector('#job-results'),
+  countEl = document.querySelector('#result-count'),
+  selectionCount = document.querySelector('#selection-count'),
+  progressState = document.querySelector('#progress-state'),
+  progressPercent = document.querySelector('#progress-percent'),
+  progressFill = document.querySelector('#progress-fill'),
+  progressTrack = document.querySelector('#progress-track');
+const systemTheme = globalThis.matchMedia?.('(prefers-color-scheme: dark)');
+const effectiveDark = () => systemTheme?.matches ?? false;
+themeButton.setAttribute(
+  'aria-pressed',
+  String(
+    (document.documentElement.dataset.theme ?? (effectiveDark() ? 'dark' : 'light')) === 'dark',
+  ),
+);
+systemTheme?.addEventListener?.('change', (event) => {
+  if (!document.documentElement.dataset.theme)
+    themeButton.setAttribute('aria-pressed', String(event.matches));
+});
+themeButton.onclick = () => {
+  const root = document.documentElement,
+    current = root.dataset.theme ?? (effectiveDark() ? 'dark' : 'light'),
+    next = current === 'dark' ? 'light' : 'dark';
+  root.dataset.theme = next;
+  themeButton.setAttribute('aria-pressed', String(next === 'dark'));
+};
+let records = [],
+  searchId = null,
+  jobActive = false,
+  searchBusy = false,
+  selected = new Set();
+sidebarToggle.onclick = () => {
+  const hidden = !sidebar.hidden;
+  sidebar.hidden = hidden;
+  sidebarToggle.setAttribute('aria-expanded', String(!hidden));
+  sidebarToggle.setAttribute(
+    'aria-label',
+    hidden ? 'Afficher la barre latérale' : 'Masquer la barre latérale',
+  );
+  sidebarToggle.title = hidden ? 'Afficher la barre latérale' : 'Masquer la barre latérale';
+};
+function paintProgress(job, percent, state) {
+  progressState.textContent = state + ' · ' + job.completed + ' / ' + job.total + ' photos';
+  progressPercent.textContent = percent + ' %';
+  gauge.style.setProperty('--progress', String(percent));
+  progressTrack.setAttribute('aria-valuemax', String(job.total));
+  progressTrack.setAttribute('aria-valuenow', String(job.completed));
+  progressFill.style.width = percent + '%';
+  floating.hidden = false;
+  floatingState.textContent = state + ' · ' + job.completed + ' / ' + job.total;
+  floatingPercent.textContent = percent + ' %';
+  floatingFill.style.width = percent + '%';
+}
+function setAmbient() {
+  const image = records.find((r) => r.eligibility === 'eligible' && r.mediaUrl);
+  const value = image
+    ? 'url("/api/previews/' +
+      encodeURIComponent(image.photoId) +
+      '?searchId=' +
+      encodeURIComponent(searchId) +
+      '")'
+    : 'none';
+  document.documentElement.style.setProperty('--ambient', value);
+}
+let sourceEnabled = true;
+function update() {
+  searchButton.disabled = jobActive || searchBusy;
+  const chosen = [...selected];
+  selectionCount.textContent = chosen.length;
+  downloadButton.disabled = jobActive || searchBusy || chosen.length === 0;
+  if (all) {
+    const available = records.filter((r) => r.mediaUrl && r.eligibility === 'eligible');
+    all.disabled = jobActive || searchBusy || !available.length;
+    all.textContent =
+      chosen.length && chosen.length === available.length
+        ? t('Désélectionner', 'Clear selection')
+        : t('Tout sélectionner', 'Select all');
+    searchButton.disabled ||= [$('gbif'), $('image')].some(
+      (b) => b.getAttribute('aria-pressed') === 'false',
+    );
+    for (const id of ['query', 'limit', 'license', 'folder', 'gbif', 'image', 'lang'])
+      $(id).disabled = jobActive || searchBusy;
+  }
+  if (!sourceEnabled) {
+    $('gbif').disabled = true;
+    searchButton.disabled = true;
+    downloadButton.disabled = true;
+  }
+  document
+    .querySelectorAll('.photo-select')
+    .forEach(
+      (input) =>
+        (input.disabled =
+          jobActive ||
+          searchBusy ||
+          !records.some(
+            (r) =>
+              r.photoId === input.dataset.photoId && r.eligibility === 'eligible' && r.mediaUrl,
+          )),
+    );
+}
+function render() {
+  rowsEl.replaceChildren(
+    ...records.map((r) => {
+      const card = document.createElement('article');
+      card.className = 'photo';
+      const media = document.createElement('div');
+      media.className = 'photo-media';
+      card.append(media);
+      const safe = r.eligibility === 'eligible' && r.mediaUrl;
+      if (safe) {
+        const image = document.createElement('img');
+        image.src =
+          '/api/previews/' +
+          encodeURIComponent(r.photoId) +
+          '?searchId=' +
+          encodeURIComponent(searchId);
+        image.alt = t('Aperçu : ', 'Preview: ') + (r.scientificName ?? 'espèce fongique');
+        image.loading = 'lazy';
+        image.width = 320;
+        image.height = 180;
+        image.addEventListener(
+          'error',
+          () => {
+            image.remove();
+            const unavailable = document.createElement('div');
+            unavailable.className = 'img-unavailable';
+            unavailable.setAttribute('role', 'img');
+            unavailable.setAttribute('aria-label', t('Aperçu indisponible', 'Preview unavailable'));
+            unavailable.textContent = t('Aperçu indisponible', 'Preview unavailable');
+            media.append(unavailable);
+          },
+          { once: true },
+        );
+        media.append(image);
+      } else {
+        const unavailable = document.createElement('div');
+        unavailable.className = 'img-unavailable';
+        unavailable.setAttribute('role', 'img');
+        unavailable.setAttribute(
+          'aria-label',
+          'Aperçu indisponible : droits non admissibles ou en attente',
+        );
+        unavailable.textContent = t('Droits en attente', 'Rights pending');
+        media.append(unavailable);
+      }
+      const body = document.createElement('div');
+      body.className = 'photo-body';
+      const name = document.createElement('div');
+      name.className = 'photo-name';
+      name.textContent = r.scientificName ?? 'Espèce non renseignée';
+      const meta = document.createElement('div');
+      meta.className = 'photo-meta';
+      meta.textContent =
+        (r.license || t('Licence en attente', 'License pending')) +
+        ' · ' +
+        t('Identification non vérifiée', 'Unverified identification');
+      body.append(name, meta);
+      const author = document.createElement('div');
+      author.className = 'photo-meta';
+      author.textContent = r.creator ?? r.author ?? t('Auteur inconnu', 'Unknown author');
+      body.append(author);
+      if (r.occurrenceId) {
+        const link = document.createElement('a');
+        link.href = 'https://www.gbif.org/occurrence/' + encodeURIComponent(r.occurrenceId);
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        link.textContent = t('Fiche GBIF', 'GBIF record');
+        body.append(link);
+      }
+      const label = document.createElement('label');
+      label.className = 'select-hit';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.className = 'photo-select';
+      check.dataset.photoId = r.photoId;
+      check.setAttribute(
+        'aria-label',
+        t('Sélectionner ', 'Select ') +
+          (r.scientificName ?? 'espèce non renseignée') +
+          ' (' +
+          (r.occurrenceId ?? r.photoId) +
+          ') photo ' +
+          r.photoId +
+          ' · ' +
+          (r.license ?? 'droits en attente'),
+      );
+      check.checked = selected.has(r.photoId);
+      check.disabled = jobActive || searchBusy || !safe;
+      check.addEventListener('change', () => {
+        check.checked ? selected.add(r.photoId) : selected.delete(r.photoId);
+        update();
+      });
+      label.append(check, document.createTextNode(t('Sélectionner', 'Select')));
+      body.append(label);
+      card.append(body);
+      return card;
+    }),
+  );
+  countEl.textContent =
+    records.length + ' photo' + (records.length === 1 ? '' : 's') + ' GBIF · maximum 50';
+  if (records.length === 0) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = t('Aucun résultat pour ces filtres.', 'No results for these filters.');
+    rowsEl.replaceChildren(empty);
+  }
+  update();
+  setAmbient();
+}
+searchButton.onclick = async () => {
+  if (searchButton.disabled || jobActive || searchBusy) return;
+  if ($('limit') && !$('limit').reportValidity()) return;
+  searchBusy = true;
+  update();
+  statusEl.textContent = t('Recherche GBIF en cours…', 'Searching GBIF…');
+  try {
+    const r = await fetch('/api/search', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          query: query?.value.trim() || 'champignons',
+          license: $('license')?.value,
+          limit: Number($('limit')?.value ?? 50),
+          source: 'GBIF',
+          type: 'image',
+        }),
+      }),
+      data = await r.json();
+    if (!r.ok) throw Error(data.error);
+    records = data.records;
+    searchId = data.searchId;
+    selected.clear();
+    render();
+    statusEl.textContent =
+      data.taxa.join(' · ') + ' — ' + t('Identification non vérifiée', 'Unverified identification');
+  } catch (e) {
+    statusEl.textContent =
+      e.message === 'unknownTaxon'
+        ? t(
+            'Espèce inconnue. Essayez un nom scientifique comme Vulpes vulpes.',
+            'Unknown species. Try a scientific name such as Vulpes vulpes.',
+          )
+        : t('Erreur de recherche : ', 'Search failed: ') + e.message;
+  } finally {
+    searchBusy = false;
+    update();
+  }
+};
+async function poll(jobId, retries = 0) {
+  try {
+    const response = await fetch('/api/jobs/' + encodeURIComponent(jobId));
+    if (!response.ok) throw Error('HTTP ' + response.status);
+    const job = await response.json(),
+      percent = job.total ? Math.round((job.completed / job.total) * 100) : 0;
+    const failed = job.results?.filter((r) => r.error).length;
+    const state =
+      job.status === 'running'
+        ? t('En cours', 'Running')
+        : job.status === 'error'
+          ? t('Erreur', 'Error')
+          : failed
+            ? t('Échecs', 'Failures') + ' (' + failed + ')'
+            : t('Terminé', 'Finished');
+    statusEl.textContent =
+      state +
+      ' · ' +
+      job.completed +
+      ' / ' +
+      job.total +
+      ' photos' +
+      (job.error ? '\nErreur : ' + job.error : '');
+    paintProgress(job, percent, state);
+    jobDetails.hidden = !(job.results?.length || job.error);
+    resultsEl.textContent = JSON.stringify(job.results ?? [], null, 2);
+    if (job.status === 'running') setTimeout(() => poll(jobId), 500);
+    else {
+      jobActive = false;
+      floating.hidden = true;
+      update();
+    }
+  } catch (e) {
+    statusEl.textContent = t('Erreur de progression : ', 'Progress error: ') + e.message;
+    if (retries < 3) setTimeout(() => poll(jobId, retries + 1), 1000);
+    else {
+      statusEl.textContent = t(
+        'Suivi interrompu. Vérifiez le manifeste local.',
+        'Tracking interrupted. Check the local manifest.',
+      );
+      floating.hidden = true;
+      jobActive = false;
+      update();
+    }
+  }
+}
+downloadButton.onclick = async () => {
+  if (jobActive || searchBusy) return;
+  const photoIds = [...selected];
+  if (photoIds.length === 0) return;
+  jobActive = true;
+  update();
+  jobDetails.hidden = true;
+  resultsEl.textContent = '';
+  floating.hidden = true;
+  statusEl.textContent = t('Démarrage…', 'Starting…');
+  progressState.textContent = t('Préparation…', 'Preparing…');
+  progressPercent.textContent = '0 %';
+  progressFill.style.width = '0%';
+  try {
+    const r = await fetch('/api/downloads', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ searchId, photoIds, folder: folder?.value.trim() }),
+      }),
+      data = await r.json();
+    if (!r.ok) throw Error(data.error);
+    statusEl.textContent = t('Téléchargement lancé.', 'Download started.');
+    poll(data.id);
+    if (query) location.hash = 'collection';
+  } catch (e) {
+    statusEl.textContent = progressState.textContent =
+      e.message === 'invalidFolder'
+        ? t('Nom de dossier invalide', 'Invalid folder name')
+        : t('Erreur : ', 'Error: ') + e.message;
+    jobActive = false;
+    update();
+  }
+};
+
+if (query) {
+  query.onkeydown = (e) => {
+    if (e.key === 'Enter') searchButton.click();
+  };
+  folder.oninput = () => {
+    $('path').textContent =
+      './data/' + (folder.value.trim() ? folder.value.trim() + '/' : '') + 'downloads/';
+  };
+  for (const id of ['gbif', 'image']) {
+    const b = $(id);
+    b.onclick = () => {
+      b.setAttribute('aria-pressed', String(b.getAttribute('aria-pressed') !== 'true'));
+      update();
+      statusEl.textContent = searchButton.disabled
+        ? t('Activez Images et GBIF.', 'Enable Images and GBIF.')
+        : '';
+    };
+  }
+  all.onclick = () => {
+    const boxes = [...document.querySelectorAll('.photo-select')].filter((el) => !el.disabled);
+    const choose = boxes.some((el) => !el.checked);
+    selected.clear();
+    for (const el of boxes) {
+      el.checked = choose;
+      if (choose) selected.add(el.dataset.photoId);
+    }
+    update();
+  };
+  const initial = statusEl.textContent;
+  $('lang').onclick = () => {
+    english = !english;
+    document.documentElement.lang = t('fr', 'en');
+    $('lang').textContent = t('EN', 'FR');
+    for (const node of document.querySelectorAll('[data-en]')) {
+      node.dataset.fr ??= node.textContent;
+      node.textContent = t(node.dataset.fr, node.dataset.en);
+    }
+    query.placeholder = t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms');
+    jobDetails.querySelector('summary').textContent = t(
+      'Détails de téléchargement par photo',
+      'Download details per photo',
+    );
+    if (!jobDetails.hidden) progressState.textContent = t('Dernière tâche', 'Last task');
+    statusEl.textContent = searchId
+      ? ''
+      : t(initial, 'Enter a scientific name or try the mushroom sample.');
+    if (searchId) render();
+    else update();
+  };
+  update();
+}

@@ -13,7 +13,7 @@ Forge Glass is the official visual system for Universal Data Forge. The approved
 
 ## Materials, color, and type
 
-- Use a graphite ground with controlled electric-blue and violet accents. Violet is reserved for primary actions and selected navigation; blue marks focused or active tooling. Green indicates verified success states.
+- Use Slate Glass (#0E1116, #1E242D, #5B8DEF, #A9C4F5, #F4F6F8, #34D399) and a silver and blue light variant.
 - Apply Liquid Glass to functional chrome: the sidebar, floating command surfaces, and compact utility controls. Keep result cards, explanatory text, and settings rows on opaque or strongly tinted surfaces.
 - Give glass surfaces a visible, restrained edge highlight and depth. Keep blur local to floating chrome and provide opaque fallbacks for unsupported or reduced-transparency environments.
 - Use the platform system font stack. Do not bundle Apple system fonts. Keep headings bold and clear, labels compact, and body text comfortably readable.
@@ -35,13 +35,14 @@ The visual reference contains future product areas. The interface must distingui
 
 | Area | Current status |
 | --- | --- |
-| GBIF image search for the six configured fungi, capped at 50 | Available |
+| GBIF image search by scientific species name, capped at 50 | Available |
 | Individual license checks, eligible previews, selection, and local downloads | Available |
 | Per-image download progress and result details | Available |
-| Free-form multilingual search and user-configurable filters | Coming later |
+| French and English shortcuts for pilot species, license and quantity filters | Available |
 | Text, audio, video, and document collection | Coming later |
 | iNaturalist, Wikimedia, Flickr, INPN, and other connectors | Not connected |
-| Persistent history, project and dataset management, community features | Coming later |
+| Local history, projects and dataset manifests | Available |
+| Community features | Coming later |
 | Advanced settings not currently backed by the collector | Coming later |
 
 Do not show invented member counts, dataset counts, storage usage, search totals, active jobs, connector health, or download progress. A future control may be shown disabled with a clear “Coming later” label.

@@ -1,6 +1,18 @@
-# Universal Forge for Data
+# Universal Data Forge
 
-UFD is a local-first data collection and preparation toolkit. The first source connector searches GBIF for a bounded set of fungal photos for the MycoMap pilot. Community identifications remain unverified, and ambiguous or conflicting photo licenses stay pending.
+UFD is a local-first data collection and preparation toolkit. The web app searches GBIF for photographs by exact scientific species name across kingdoms. The original six MycoMap fungi remain available as a sample. Community identifications remain unverified, and ambiguous or conflicting photo licenses stay pending.
+
+## Local web application
+
+Run `node src/web-app.mjs` and open http://127.0.0.1:4173/ (or set PORT). Use one server per data directory. Try "Vulpes vulpes" or "photos de Quercus robur". Searches accept up to 50 results and inspect up to five occurrence pages per species. A blank query uses the mushroom sample. Common-name shortcuts cover the original pilot only.
+
+- Home searches and selects eligible images. Collection tracks server-session jobs and shows per-image outcomes.
+- Connectors enables or disables GBIF. The registry in `src/connectors/registry.mjs` associates each source with a query resolver and a client for search, rights assessment and guarded media requests. iNaturalist and Wikimedia Commons are unavailable.
+- Settings saves defaults. History retains the last 100 successful queries locally, including their filters. Replaying a query requests current results and clears the previous selection.
+- Datasets map names to local collection folders under `data/`. The first download creates the folder. Exporting a manifest includes provenance and local paths. Renaming a dataset changes its label only. Assign datasets to projects in the Datasets view.
+- Preferences, project metadata, dataset associations and history live in `data/ufd-workspace.json`. Each collection retains its existing manifest. Job progress and reviewed selections expire on server restart.
+
+Run `node --test` for the whole suite, including the web application and workspace API.
 
 Run the targeted tests with:
 

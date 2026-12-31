@@ -1,0 +1,361 @@
+if (query) {
+  const panel = $('module'),
+    home = $('start'),
+    notice = $('notice');
+  let model,
+    route,
+    revision = 0,
+    timer;
+  const el = (tag, text) => {
+    const n = document.createElement(tag);
+    if (text != null) n.textContent = text;
+    return n;
+  };
+  function row(title, subtitle) {
+    const block = el('article');
+    block.append(el('h3', title), el('p', subtitle));
+    panel.append(block);
+    return block;
+  }
+  function report(error) {
+    notice.textContent = error.message;
+  }
+  function button(parent, title, run, disabled = false) {
+    const b = el('button', title);
+    b.type = 'button';
+    b.disabled = disabled;
+    b.onclick = async () => {
+      try {
+        await run();
+      } catch (error) {
+        report(error);
+      }
+    };
+    parent.append(b);
+    return b;
+  }
+  function field(parent, title, value, options) {
+    const label = el('label', title);
+    const input = el(options ? 'select' : 'input');
+    if (options) for (const [v, name] of options) input.add(new Option(name, v));
+    else {
+      input.required = true;
+      input.maxLength = 80;
+    }
+    input.value = value;
+    label.append(input);
+    parent.append(label);
+    return input;
+  }
+  function form(parent, submit, caption = t('Enregistrer', 'Save')) {
+    const f = el('form');
+    parent.append(f);
+    f.onsubmit = async (event) => {
+      event.preventDefault();
+      const b = f.querySelector('button');
+      b.disabled = true;
+      try {
+        await submit();
+      } catch (error) {
+        report(error);
+      } finally {
+        b.disabled = false;
+      }
+    };
+    const save = el('button', caption);
+    save.className = 'primary';
+    f.append(save);
+    save.style.order = '1';
+    return f;
+  }
+  async function api(path, body) {
+    const res = await fetch(
+      '/api/' + path,
+      body
+        ? {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body),
+          }
+        : {},
+    );
+    const data = await res.json();
+    if (!res.ok) throw Error(data.error);
+    return data;
+  }
+  function sync(defaults = false) {
+    const active = model.sources.find((s) => s.name === 'GBIF').enabled;
+    if (active !== sourceEnabled) $('gbif').setAttribute('aria-pressed', String(active));
+    sourceEnabled = active;
+    $('folders').replaceChildren(
+      ...model.datasets.filter((d) => d.folder).map((d) => new Option(d.name, d.folder)),
+    );
+    if (defaults) {
+      const s = model.settings;
+      document.documentElement.dataset.theme = s.theme;
+      themeButton.setAttribute('aria-pressed', String(s.theme === 'dark'));
+      if (english !== (s.language === 'en')) $('lang').onclick();
+      folder.value = s.folder;
+      folder.oninput();
+      $('limit').value = s.limit;
+      $('license').value = s.license;
+    }
+    update();
+  }
+  async function save(data) {
+    model = await api('workspace', data);
+    sync(data.action === 'settings');
+    show();
+    notice.textContent = t('Modification enregistrée.', 'Changes saved.');
+  }
+  function connectors() {
+    for (const source of model.sources) {
+      const block = row(
+        source.name,
+        source.available
+          ? t(
+              'Photographies · vérification des licences par image',
+              'Photos · individual license checks',
+            )
+          : t('À venir', 'Coming soon'),
+      );
+      button(
+        block,
+        source.enabled ? t('Désactiver', 'Disable') : t('Activer', 'Enable'),
+        () => save({ action: 'source', name: source.name, enabled: !source.enabled }),
+        !source.available || jobActive || searchBusy,
+      );
+    }
+  }
+  function preferences() {
+    const block = row(
+      t('Valeurs par défaut', 'Defaults'),
+      t('Appliquées immédiatement et au prochain lancement.', 'Applied now and at next launch.'),
+    );
+    const f = form(block, () =>
+      save({
+        action: 'settings',
+        theme: theme.value,
+        language: language.value,
+        folder: dest.value.trim(),
+        limit: Number(limit.value),
+        license: license.value,
+      }),
+    );
+    const theme = field(f, t('Thème', 'Theme'), document.documentElement.dataset.theme, [
+      ['dark', t('Sombre', 'Dark')],
+      ['light', t('Clair', 'Light')],
+    ]);
+    const language = field(f, t('Langue', 'Language'), document.documentElement.lang, [
+      ['fr', 'Français'],
+      ['en', 'English'],
+    ]);
+    const dest = field(f, t('Sous-dossier', 'Subfolder'), folder.value);
+    dest.maxLength = 64;
+    const limit = field(f, 'Maximum', $('limit').value);
+    limit.type = 'number';
+    limit.min = 1;
+    limit.max = 50;
+    const license = field(
+      f,
+      t('Licence', 'License'),
+      $('license').value,
+      Array.from($('license').options, (o) => [o.value, o.textContent]),
+    );
+  }
+  function replay(entry) {
+    if (jobActive || searchBusy || !sourceEnabled)
+      throw Error(
+        t('Vérifiez la source et les tâches en cours.', 'Check source and active tasks.'),
+      );
+    query.value = entry.query;
+    if (entry.limit) $('limit').value = entry.limit;
+    if (entry.license) $('license').value = entry.license;
+    if (entry.folder !== undefined) {
+      folder.value = entry.folder;
+      folder.oninput();
+    }
+    for (const id of ['gbif', 'image']) $(id).setAttribute('aria-pressed', 'true');
+    update();
+    location.hash = 'home';
+    searchButton.click();
+  }
+  function historyView() {
+    if (!model.history.length)
+      panel.append(el('p', t('Aucune recherche enregistrée.', 'No saved searches.')));
+    for (const h of model.history) {
+      const block = row(
+        h.query,
+        [h.source, new Date(h.date).toLocaleString(), h.license, h.count + ' / ' + h.limit].join(
+          ' · ',
+        ),
+      );
+      button(block, t('Relancer', 'Run again'), () => replay(h), !sourceEnabled);
+      button(block, t('Retirer de l’historique', 'Remove from history'), () =>
+        save({ action: 'forget', id: h.id }),
+      );
+    }
+  }
+  function projects() {
+    for (const p of [null, ...model.projects]) {
+      const members = p ? model.datasets.filter((d) => d.project === p.id) : [];
+      const block = row(
+        p ? p.name : t('Nouveau projet', 'New project'),
+        p
+          ? members.map((d) => d.name).join(' · ') ||
+              t('Aucun dataset associé', 'No linked datasets')
+          : '',
+      );
+      const f = form(
+        block,
+        () => save({ action: 'project', id: p?.id, name: name.value }),
+        p ? t('Renommer', 'Rename') : t('Créer', 'Create'),
+      );
+      const name = field(f, t('Nom', 'Name'), p?.name || '');
+      if (p)
+        button(block, t('Gérer les datasets', 'Manage datasets'), () => {
+          location.hash = 'datasets';
+        });
+    }
+  }
+  function datasets() {
+    for (const d of [null, ...model.datasets]) {
+      const block = row(
+        d ? d.name : t('Nouveau dataset', 'New dataset'),
+        d
+          ? './data/' +
+              d.folder +
+              ' · ' +
+              (d.downloaded || 0) +
+              ' / ' +
+              (d.count || 0) +
+              t(' photos au manifeste', ' photos in manifest')
+          : t(
+              'Le dossier sera créé au premier téléchargement.',
+              'The first download creates the folder.',
+            ),
+      );
+      const f = form(
+        block,
+        () => {
+          const key = d ? d.folder : dest.value.trim();
+          if (!d && model.datasets.some((item) => item.folder.toLowerCase() === key.toLowerCase()))
+            throw Error(t('Dossier déjà associé.', 'Folder already linked.'));
+          return save({ action: 'dataset', folder: key, name: name.value, project: project.value });
+        },
+        d ? t('Enregistrer', 'Save') : t('Créer', 'Create'),
+      );
+      const name = field(f, t('Nom', 'Name'), d?.name || '');
+      const dest = d ? null : field(f, t('Sous-dossier', 'Subfolder'), '');
+      const project = field(f, t('Projet', 'Project'), d?.project || '', [
+        ['', t('Sans projet', 'No project')],
+        ...model.projects.map((p) => [p.id, p.name]),
+      ]);
+      if (!d) continue;
+      button(block, t('Collecter ici', 'Collect here'), () => {
+        folder.value = d.folder;
+        folder.oninput();
+        location.hash = 'home';
+      });
+      if (d.count !== undefined) {
+        const link = el('a', t('Exporter le manifeste', 'Export manifest'));
+        link.href = '/api/manifest?folder=' + encodeURIComponent(d.folder);
+        link.download = 'manifest.json';
+        block.append(link);
+      }
+    }
+  }
+  async function collection(version) {
+    const list = await api('jobs');
+    if (version !== revision) return;
+    const block = row(
+      t('Sélection actuelle', 'Current selection'),
+      selected.size + ' · ./data/' + folder.value + '/downloads/',
+    );
+    button(block, t('Modifier la sélection', 'Edit selection'), () => {
+      location.hash = 'home';
+    });
+    button(
+      block,
+      t('Télécharger', 'Download'),
+      async () => {
+        await downloadButton.onclick();
+        if (!jobActive) notice.textContent = statusEl.textContent;
+        show();
+      },
+      downloadButton.disabled,
+    );
+    button(block, t('Actualiser', 'Refresh'), () => navigate());
+    if (!list.length)
+      panel.append(el('p', t('Aucune tâche dans cette session.', 'No jobs this session.')));
+    for (const job of list) {
+      const failed = job.results.filter((r) => r.error).length;
+      const state =
+        job.status === 'running'
+          ? t('En cours', 'Running')
+          : job.error || failed
+            ? t('Erreur', 'Error')
+            : t('Terminé', 'Finished');
+      const card = row(
+        job.query + ' · ' + state,
+        job.source +
+          ' · ' +
+          new Date(job.started).toLocaleString() +
+          ' · ./data/' +
+          job.folder +
+          '/downloads/',
+      );
+      const bar = el('progress');
+      bar.max = job.total;
+      bar.value = job.completed;
+      const count = el('span', ' ' + job.completed + ' / ' + job.total);
+      card.append(bar, count);
+      if (job.error) card.append(el('p', job.error));
+      for (const item of job.results)
+        card.append(el('p', item.error || item.download?.path || item.photoId));
+      if (job.status !== 'running')
+        button(card, t('Rechercher à nouveau', 'Review again'), () => replay(job), !sourceEnabled);
+    }
+    if (jobActive || list.some((j) => j.status === 'running')) timer = setTimeout(show, 1000);
+  }
+  const views = { collection, connectors, preferences, datasets, history: historyView, projects };
+  function show() {
+    clearTimeout(timer);
+    const version = ++revision;
+    route = location.hash.slice(1);
+    if (!Object.hasOwn(views, route)) route = 'home';
+    panel.hidden = route === 'home';
+    home.hidden = !panel.hidden;
+    panel.replaceChildren();
+    for (const a of document.querySelectorAll('nav a')) {
+      if (a.hash === '#' + route) {
+        a.setAttribute('aria-current', 'page');
+        document.title = a.textContent + ' · Universal Data Forge';
+        if (!panel.hidden) panel.append(el('h1', a.textContent));
+      } else a.removeAttribute('aria-current');
+    }
+    if (!sourceEnabled && route === 'home')
+      notice.textContent = t(
+        'GBIF est désactivé dans Connecteurs.',
+        'GBIF is disabled in Connectors.',
+      );
+    if (!panel.hidden) Promise.resolve(views[route](version)).catch(report);
+  }
+  async function navigate() {
+    notice.textContent = '';
+    window.scrollTo(0, 0);
+    const initial = !model;
+    try {
+      model = await api('workspace');
+      sync(initial);
+      show();
+    } catch (error) {
+      report(error);
+    }
+  }
+  window.addEventListener('hashchange', navigate);
+  $('lang').addEventListener('click', () => {
+    if (model) show();
+  });
+  navigate();
+}

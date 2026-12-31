@@ -1,70 +1,435 @@
+import { registryFor } from './connectors/registry.mjs';
+import { datasetRoot, workspace, manifest, InputError } from './workspace.mjs';
 import { createServer } from 'node:http';
 import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GbifOccurrenceConnector, GBIF_TAXA, classifyLicense } from './connectors/gbif.mjs';
+import { GbifOccurrenceConnector, classifyLicense } from './connectors/gbif.mjs';
 import { collect } from './collection/pipeline.mjs';
-import { downloadEligible, createSha256Deduper, recoverCompletedDownload } from './collection/download.mjs';
+import {
+  downloadEligible,
+  createSha256Deduper,
+  recoverCompletedDownload,
+} from './collection/download.mjs';
 
 const MAX = 50;
-const html = String.raw`<!doctype html><html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#101318"><title>Universal Data Forge · Forge Glass</title><style>
-:root{color-scheme:light;--bg:#edf0f5;--panel:#fff;--raised:#f7f8fb;--ink:#171923;--muted:#656b78;--line:rgba(35,42,58,.14);--violet:#7448e8;--blue:#1388dc;--green:#13865d;--glass:rgba(255,255,255,.82);--shade:0 22px 65px #18203520}
-@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#090c10;--panel:#151a20;--raised:#1c232b;--ink:#f4f5f8;--muted:#b0b6c1;--line:rgba(215,225,240,.15);--violet:#a887ff;--blue:#45c7ff;--green:#43d6a0;--glass:rgba(28,34,42,.83);--shade:0 22px 65px #0008}}
-:root[data-theme="dark"]{color-scheme:dark;--bg:#090c10;--panel:#151a20;--raised:#1c232b;--ink:#f4f5f8;--muted:#b0b6c1;--line:rgba(215,225,240,.15);--violet:#a887ff;--blue:#45c7ff;--green:#43d6a0;--glass:rgba(28,34,42,.83);--shade:0 22px 65px #0008}
-:root[data-theme="light"]{color-scheme:light}
-*{box-sizing:border-box}body{margin:0;min-height:100vh;color:var(--ink);font:15px/1.48 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(ellipse at 68% 0%,#33205030,transparent 34%),radial-gradient(ellipse at 0% 50%,#087db315,transparent 30%),var(--bg)}button,input{font:inherit;color:inherit}button{min-height:44px;border:1px solid var(--line);border-radius:14px;background:var(--raised);padding:9px 14px;cursor:pointer;transition:transform .18s ease,background .18s ease,box-shadow .18s ease}button:hover:not(:disabled){transform:translateY(-1px)}button:active:not(:disabled){transform:scale(.98)}button:disabled{opacity:.55;cursor:not-allowed}.icon{width:21px;height:21px;vertical-align:middle;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}.glass{position:relative;background:var(--glass);backdrop-filter:blur(24px) saturate(155%);-webkit-backdrop-filter:blur(24px) saturate(155%);border:1px solid var(--line);box-shadow:inset 0 1px #ffffff55,0 16px 44px #0003}.glass::before{content:"";position:absolute;inset:0;border-radius:inherit;padding:1px;background:linear-gradient(138deg,#fff9,#fff2 18%,transparent 48%,#a887ff66 83%,#45c7ff55);mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);mask-composite:exclude;pointer-events:none}.rail::after{content:"";position:absolute;left:12px;right:12px;bottom:0;height:18px;border-radius:0 0 24px 24px;background:linear-gradient(transparent,var(--glass));pointer-events:none}.shell{display:grid;grid-template-columns:244px minmax(0,1fr);gap:22px;max-width:1700px;margin:auto;padding:16px;align-items:start}.rail{position:sticky;top:16px;border-radius:26px;padding:20px 14px;min-height:calc(100vh - 32px);display:flex;flex-direction:column;gap:22px}.identity{display:flex;gap:12px;align-items:center}.brandmark{display:grid;place-items:center;width:50px;height:50px;border-radius:17px;background:linear-gradient(145deg,#29c4ed,#3277e8);color:white}.brandmark svg{width:32px;height:32px}.brandname{font-size:23px;font-weight:750;letter-spacing:-.04em}.tag{color:var(--muted);font-size:12px}.nav{display:grid;gap:6px}.nav button{display:flex;align-items:center;gap:12px;text-align:left;background:transparent;border-color:transparent}.nav button.active{background:linear-gradient(105deg,#2767a839,#7749dd32);border-color:#6d85b666}.nav button[disabled]{opacity:.64}.nav button span:last-child{margin-left:auto;font-size:11px;color:var(--muted)}.rail-note{margin-top:auto;color:var(--muted);font-size:12px}.work{min-width:0;position:relative}.work:before{content:"";position:absolute;z-index:-1;inset:-16px -16px 20px;opacity:.26;background-image:var(--ambient);background-size:cover;background-position:center;mask-image:linear-gradient(#000 0%,transparent 48%)}.top{display:flex;justify-content:space-between;align-items:center;gap:20px;margin:12px 4px 24px}.title{font-weight:760;font-size:clamp(28px,3vw,42px);line-height:1.05;letter-spacing:-.045em}.subtitle{color:var(--muted);margin-top:7px}.top-actions{display:flex;gap:8px}.circle{width:46px;padding:0;border-radius:50%;background:var(--glass)}.layout{display:grid;grid-template-columns:minmax(0,1fr) 310px;gap:20px}.center{min-width:0}.hero{text-align:center;font-size:clamp(25px,3vw,38px);letter-spacing:-.04em;line-height:1.12;margin:18px 0 22px}.gradient{background:linear-gradient(95deg,var(--ink),var(--violet) 82%);background-clip:text;color:transparent}.command{display:flex;align-items:center;gap:12px;padding:8px 10px 8px 17px;border-radius:22px;margin-bottom:8px}.query{flex:1;min-width:0;border:0;background:transparent;color:var(--ink);font-size:15px}.query:disabled{opacity:1}.soon{font-size:11px;color:var(--muted);white-space:nowrap}.primary{background:linear-gradient(120deg,#5b4be5,#a45ce9);color:white;border-color:#a887ff77;box-shadow:0 8px 24px #8257eb55}.hint{margin:0 4px 22px;color:var(--muted);font-size:12px}.tiles{display:grid;grid-template-columns:repeat(6,minmax(86px,1fr));gap:10px;margin:18px 0}.tile{min-height:90px;display:grid;place-items:center;align-content:center;gap:7px;background:var(--raised);border-radius:18px}.tile.selected{color:var(--violet);border-color:var(--violet);box-shadow:0 0 22px #8b5cf644;background:color-mix(in srgb,var(--violet) 13%,var(--panel))}.tile .icon{width:25px;height:25px}.disabled-label{font-size:10px;color:var(--muted)}.section-head{display:flex;align-items:center;gap:7px;font-weight:700;margin:22px 0 9px}.section-head small,.results-head small{color:var(--muted);font-weight:400}.sources{display:flex;gap:8px;flex-wrap:wrap}.source{display:inline-flex;align-items:center;gap:7px;border-radius:999px;background:var(--raised);padding:7px 12px}.source.live{border-color:#7885a777}.source .state{font-size:10px;color:var(--muted)}.source.live .state{color:var(--green)}.results-head{display:flex;align-items:center;justify-content:space-between;margin:26px 0 12px;font-size:19px;font-weight:700}.view-label{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px}.view-label .icon{width:17px;height:17px}.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:14px}.empty{grid-column:1/-1;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:24px;color:var(--muted)}.photo{overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 10px 28px #0002}.photo>img,.img-unavailable{display:block;width:100%;height:150px;object-fit:cover;background:linear-gradient(135deg,#13232c,#292039)}.photo-media{position:relative}.img-unavailable{display:grid;place-items:center;padding:12px;text-align:center;color:var(--muted)}.photo-body{padding:12px}.photo-name{font-weight:700}.photo-meta{font-size:12px;color:var(--muted);margin:5px 0}.photo a{color:var(--blue);font-size:12px}.photo-select{width:20px;height:20px;accent-color:var(--violet);margin:8px 0 0}.right{display:grid;gap:14px}.utility{border-radius:22px;padding:18px}.utility h2{font-size:16px;margin:0 0 12px}.progress-summary{display:flex;align-items:center;gap:14px;font-size:13px}.progress-gauge{display:grid;place-items:center;width:68px;height:68px;border-radius:50%;background:conic-gradient(var(--blue) calc(var(--progress,0)*1%),var(--raised) 0)}.progress-gauge::before{content:"";grid-area:1/1;width:54px;height:54px;border-radius:50%;background:var(--panel)}.progress-gauge span{grid-area:1/1;z-index:1;font-weight:700}.progress-state{min-width:0}.progress-track{height:9px;background:var(--raised);border-radius:999px;overflow:hidden;margin:12px 0}.progress-fill{height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--violet));border-radius:inherit;transition:width .2s ease}.floating-progress{position:fixed;z-index:25;left:50%;bottom:16px;transform:translateX(-50%);width:min(720px,calc(100vw - 32px));min-height:72px;border-radius:20px;padding:12px 16px;display:grid;grid-template-columns:32px minmax(120px,1fr) minmax(120px,1.3fr) auto;align-items:center;gap:14px}.floating-progress[hidden]{display:none}.download-icon{color:var(--violet);width:28px;height:28px}.floating-copy{display:grid;font-size:13px}.floating-copy span{color:var(--muted);font-size:11px}.floating-track{height:8px;background:var(--raised);border-radius:99px;overflow:hidden}.floating-track div{height:100%;width:0;background:linear-gradient(90deg,var(--blue),var(--violet));border-radius:inherit;transition:width .2s ease}.img-unavailable{background:var(--raised);color:var(--ink);font-weight:600}.settings{display:grid;gap:11px}.setting{display:flex;justify-content:space-between;gap:12px;padding-bottom:8px;border-bottom:1px solid var(--line);font-size:12px}.setting span:last-child{color:var(--muted);text-align:right}.future{color:var(--violet);font-size:12px;margin-top:12px}.community{background:linear-gradient(145deg,color-mix(in srgb,var(--violet) 13%,var(--panel)),var(--panel))}.community p{font-size:13px;color:var(--muted)}.job-details{margin-top:12px}.job-details pre{max-height:180px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:var(--raised);padding:10px;border-radius:10px}.status{font-size:12px;color:var(--muted);min-height:1.3em}.select-count{color:var(--muted);font-size:12px;margin-right:auto}
-@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.glass{background:var(--panel)}}@media(prefers-reduced-transparency:reduce){.glass{background:var(--panel);backdrop-filter:none;-webkit-backdrop-filter:none}}@media(prefers-reduced-motion:reduce){*,*::before,*::after{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
-@media(max-width:1040px){.layout{grid-template-columns:minmax(0,1fr)}.right{grid-template-columns:repeat(3,minmax(0,1fr))}.tiles{grid-template-columns:repeat(3,minmax(86px,1fr))}}@media(max-width:760px){.shell{grid-template-columns:1fr;padding:10px}.floating-progress{bottom:8px;width:calc(100vw - 16px);grid-template-columns:28px minmax(90px,1fr) minmax(60px,.8fr) auto;gap:8px;padding:10px}.floating-copy span{max-width:160px}.rail{display:flex;position:fixed;z-index:30;top:10px;left:10px;right:10px;max-height:calc(100vh - 20px);min-height:0;overflow:auto;padding:12px;gap:12px}.rail[hidden]{display:none}.rail-note{display:block}.nav{display:grid;overflow:visible}.nav button{white-space:nowrap}.layout{grid-template-columns:1fr}.right{grid-template-columns:1fr}.top{margin:8px 2px 18px}.top-actions{gap:4px}.tiles{grid-template-columns:repeat(3,minmax(0,1fr))}.tile{min-height:74px}.command{flex-wrap:wrap}.command .query{min-width:55%}.command .primary{flex:1}.results-head{font-size:17px}}@media(max-width:420px){.shell{padding:7px;gap:12px}.rail{padding:9px}.brandname{font-size:19px}.identity{gap:8px}.brandmark{width:42px;height:42px}.hero{font-size:25px}.tiles{gap:6px}.tile{min-height:68px;padding:5px}.gallery{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.photo>img,.img-unavailable{height:112px}.photo-body{padding:9px}}
-</style></head><body><main class="shell"><aside class="rail glass" id="sidebar"><div class="identity"><span class="brandmark" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/></svg></span><div><div class="brandname">UFD</div><div class="tag">Universal Data Forge</div><div class="tag">Forge Glass</div></div></div><nav class="nav" aria-label="Navigation principale"><button class="active" aria-current="page" type="button"><svg class="icon" viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/></svg>Accueil</button><button type="button" disabled aria-label="Jeux de données, à venir"><svg class="icon" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5"/></svg>Jeux de données <span>&Agrave; venir</span></button><button type="button" disabled aria-label="Projets, à venir"><svg class="icon" viewBox="0 0 24 24"><path d="M4 7h16v13H4zM8 7V4h8v3"/></svg>Projets <span>&Agrave; venir</span></button><button type="button" disabled aria-label="Historique, à venir"><svg class="icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l4 2"/></svg>Historique <span>&Agrave; venir</span></button><button type="button" disabled aria-label="Club UFD, à venir"><svg class="icon" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m1-14a3 3 0 0 1 0 6m2 3a5 5 0 0 1 3 5"/></svg>Club UFD <span>&Agrave; venir</span></button></nav><div class="rail-note"><strong>Mode local</strong><br>Une source active : GBIF<br>Six taxons configur&eacute;s &middot; maximum 50 images</div></aside><section class="work" id="work"><header class="top"><div><div class="title">Universal Data Forge</div><div class="subtitle">Collecte, enrichissement et pr&eacute;paration de donn&eacute;es pour vos IA</div></div><div class="top-actions"><button id="sidebar-toggle" class="circle" type="button" aria-controls="sidebar" aria-expanded="true" aria-label="Masquer la barre lat&eacute;rale" title="Masquer la barre lat&eacute;rale"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><button id="theme" class="circle" type="button" aria-label="Changer le th&egrave;me clair ou sombre" aria-pressed="false" title="Changer le th&egrave;me"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.42 1.42m11.3 11.3 1.42 1.42M2 12h2m16 0h2M4.93 19.07l1.42-1.42m11.3-11.3 1.42-1.42"/></svg></button></div></header><div class="layout"><section class="center"><h1 class="hero">Quelles donn&eacute;es souhaitez-vous <span class="gradient">collecter&nbsp;?</span></h1><div class="command glass"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.8" cy="10.8" r="6.8"/><path d="m16 16 5 5"/></svg><input class="query" type="text" value="Recherche libre par espèce ou sujet" aria-label="Recherche libre" disabled><span class="soon">&Agrave; venir</span><button id="search" class="primary" type="button">Chercher dans GBIF</button></div><p class="hint">La recherche active porte sur les six taxons fongiques configur&eacute;s. Maximum&nbsp;: 50 images. La recherche libre arrivera plus tard.</p><p class="hint">Les images t&eacute;l&eacute;charg&eacute;es et le manifeste sont enregistr&eacute;s dans <code>./data/</code>.</p><div class="tiles" aria-label="Types de donn&eacute;es"><button class="tile selected" type="button" aria-pressed="true"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg><b>Images</b></button><button class="tile" type="button" disabled aria-label="Textes, &agrave; venir"><svg class="icon" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM15 3v5h5M8 12h8m-8 4h8"/></svg><b>Textes</b><span class="disabled-label">&Agrave; venir</span></button><button class="tile" type="button" disabled aria-label="Audio, &agrave; venir"><svg class="icon" viewBox="0 0 24 24"><path d="M3 10v4m4-7v10m4-14v18m4-15v12m4-9v6"/></svg><b>Audio</b><span class="disabled-label">&Agrave; venir</span></button><button class="tile" type="button" disabled aria-label="Vid&eacute;o, &agrave; venir"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="5" width="13" height="14" rx="2"/><path d="m16 10 5-3v10l-5-3"/></svg><b>Vid&eacute;o</b><span class="disabled-label">&Agrave; venir</span></button><button class="tile" type="button" disabled aria-label="Documents, &agrave; venir"><svg class="icon" viewBox="0 0 24 24"><path d="M5 3h10l4 4v14H5zM15 3v5h5"/></svg><b>Documents</b><span class="disabled-label">&Agrave; venir</span></button><button class="tile" type="button" disabled aria-label="Autres, &agrave; venir"><svg class="icon" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><b>Autres</b><span class="disabled-label">&Agrave; venir</span></button></div><div class="section-head">Sources <small>(connecteurs)</small></div><div class="sources" aria-label="Sources de donn&eacute;es"><button class="source live" type="button" disabled aria-label="GBIF, seule source actuellement disponible"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V11m0 5c-5 0-8-3-8-8 5 0 8 3 8 8Zm0-3c0-5 3-8 8-8 0 5-3 8-8 8Z"/></svg>GBIF <span class="state">Disponible</span></button><button class="source" type="button" disabled>iNaturalist <span class="state">Non connect&eacute;</span></button><button class="source" type="button" disabled>Wikimedia <span class="state">Non connect&eacute;</span></button><button class="source" type="button" disabled>Flickr <span class="state">Non connect&eacute;</span></button><button class="source" type="button" disabled>INPN <span class="state">Non connect&eacute;</span></button></div><div class="results-head"><div>R&eacute;sultats <small id="result-count">Lancez une recherche pour afficher des photos</small></div><div class="view-label"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="1"/><rect x="13" y="3" width="8" height="8" rx="1"/><rect x="3" y="13" width="8" height="8" rx="1"/><rect x="13" y="13" width="8" height="8" rx="1"/></svg>Galerie</div><span class="select-count" id="selection-count">0 s&eacute;lection</span><button id="download" type="button" disabled aria-label="T&eacute;l&eacute;charger les photos s&eacute;lectionn&eacute;es"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg>T&eacute;l&eacute;charger la s&eacute;lection</button></div><div id="gallery" class="gallery" aria-live="polite"><div class="empty">La recherche GBIF affiche ici les enregistrements r&eacute;els et leurs licences individuelles.</div></div><p id="status" class="status" role="status" aria-live="polite">Pr&ecirc;t. Aucune collecte lanc&eacute;e.</p><details id="job-details" class="job-details" hidden><summary>D&eacute;tails de t&eacute;l&eacute;chargement par photo</summary><pre id="job-results"></pre></details></section><aside class="right" aria-label="Param&egrave;tres et progression"><section class="utility glass"><h2>Progression du t&eacute;l&eacute;chargement</h2><div class="progress-summary"><div class="progress-gauge" id="progress-gauge"><span id="progress-percent">&mdash;</span></div><div id="progress-state">Aucun t&eacute;l&eacute;chargement actif</div></div><div id="progress-track" class="progress-track" role="progressbar" aria-label="Progression r&eacute;elle du t&eacute;l&eacute;chargement" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><div id="progress-fill" class="progress-fill"></div></div><p class="tag">Le pourcentage s’affiche pendant un t&eacute;l&eacute;chargement r&eacute;el.</p></section><section class="utility glass"><h2>Param&egrave;tres de collecte</h2><div class="settings"><div class="setting"><span>Source</span><span>GBIF</span></div><div class="setting"><span>Type</span><span>Images</span></div><div class="setting"><span>Esp&egrave;ces configur&eacute;es</span><span>6 taxons fongiques</span></div><div class="setting"><span>Limite</span><span>50 photos maximum</span></div><div class="setting"><span>Licences</span><span>V&eacute;rifi&eacute;es par photo</span></div></div><button type="button" disabled aria-label="Filtres avanc&eacute;s, &agrave; venir">Filtres suppl&eacute;mentaires &middot; &Agrave; venir</button></section><section class="utility community"><h2>Club UFD</h2><p>L’espace communautaire et le partage de datasets sont pr&eacute;vus pour une version ult&eacute;rieure.</p><button type="button" disabled>&Agrave; venir</button></section></aside></div><div id="floating-progress" class="floating-progress glass" hidden><svg class="icon download-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg><div class="floating-copy"><strong>Collecte locale</strong><span id="floating-state">T&eacute;l&eacute;chargement en cours</span></div><div class="floating-track"><div id="floating-fill"></div></div><strong id="floating-percent">0&nbsp;%</strong></div></section></main><script>
-const sidebar=document.querySelector('#sidebar'),sidebarToggle=document.querySelector('#sidebar-toggle'),floating=document.querySelector('#floating-progress'),floatingState=document.querySelector('#floating-state'),floatingFill=document.querySelector('#floating-fill'),floatingPercent=document.querySelector('#floating-percent'),gauge=document.querySelector('#progress-gauge'),statusEl=document.querySelector('#status'),rowsEl=document.querySelector('#gallery'),downloadButton=document.querySelector('#download'),searchButton=document.querySelector('#search'),themeButton=document.querySelector('#theme'),jobDetails=document.querySelector('#job-details'),resultsEl=document.querySelector('#job-results'),countEl=document.querySelector('#result-count'),selectionCount=document.querySelector('#selection-count'),progressState=document.querySelector('#progress-state'),progressPercent=document.querySelector('#progress-percent'),progressFill=document.querySelector('#progress-fill'),progressTrack=document.querySelector('#progress-track');const systemTheme=globalThis.matchMedia?.('(prefers-color-scheme: dark)');const effectiveDark=()=>systemTheme?.matches??false;themeButton.setAttribute('aria-pressed',String((document.documentElement.dataset.theme??(effectiveDark()?'dark':'light'))==='dark'));systemTheme?.addEventListener?.('change',event=>{if(!document.documentElement.dataset.theme)themeButton.setAttribute('aria-pressed',String(event.matches))});themeButton.onclick=()=>{const root=document.documentElement,current=root.dataset.theme??(effectiveDark()?'dark':'light'),next=current==='dark'?'light':'dark';root.dataset.theme=next;themeButton.setAttribute('aria-pressed',String(next==='dark'))};let records=[],searchId=null,jobActive=false,searchBusy=false,selected=new Set();sidebarToggle.onclick=()=>{const hidden=!sidebar.hidden;sidebar.hidden=hidden;sidebarToggle.setAttribute('aria-expanded',String(!hidden));sidebarToggle.setAttribute('aria-label',hidden?'Afficher la barre lat\u00e9rale':'Masquer la barre lat\u00e9rale');sidebarToggle.title=hidden?'Afficher la barre lat\u00e9rale':'Masquer la barre lat\u00e9rale'};function paintProgress(job,percent,state){progressState.textContent=state+' \u00b7 '+job.completed+' sur '+job.total+' photos';progressPercent.textContent=percent+' %';gauge.style.setProperty('--progress',String(percent));progressTrack.setAttribute('aria-valuemax',String(job.total));progressTrack.setAttribute('aria-valuenow',String(job.completed));progressFill.style.width=percent+'%';floating.hidden=false;floatingState.textContent=state+' \u00b7 '+job.completed+' / '+job.total;floatingPercent.textContent=percent+' %';floatingFill.style.width=percent+'%'}
-function setAmbient(){const image=records.find(r=>r.eligibility==='eligible'&&r.mediaUrl);const value=image?'url("/api/previews/'+encodeURIComponent(image.photoId)+'?searchId='+encodeURIComponent(searchId)+'")':'none';document.documentElement.style.setProperty('--ambient',value)}
-function update(){searchButton.disabled=jobActive||searchBusy;const chosen=[...selected];selectionCount.textContent=chosen.length+' s\u00e9lection';downloadButton.disabled=jobActive||searchBusy||chosen.length===0;document.querySelectorAll('.photo-select').forEach(input=>input.disabled=jobActive||searchBusy||!records.some(r=>r.photoId===input.dataset.photoId&&r.eligibility==='eligible'))}
-function render(){rowsEl.replaceChildren(...records.map(r=>{const card=document.createElement('article');card.className='photo';const media=document.createElement('div');media.className='photo-media';card.append(media);const safe=r.eligibility==='eligible'&&r.mediaUrl;if(safe){const image=document.createElement('img');image.src='/api/previews/'+encodeURIComponent(r.photoId)+'?searchId='+encodeURIComponent(searchId);image.alt='Aper\u00e7u admissible : '+(r.scientificName??'esp\u00e8ce fongique');image.loading='lazy';image.width=320;image.height=180;image.addEventListener('error',()=>{image.remove();const unavailable=document.createElement('div');unavailable.className='img-unavailable';unavailable.setAttribute('role','img');unavailable.setAttribute('aria-label','Aper\u00e7u indisponible');unavailable.textContent='Aper\u00e7u indisponible';media.append(unavailable)},{once:true});media.append(image)}else{const unavailable=document.createElement('div');unavailable.className='img-unavailable';unavailable.setAttribute('role','img');unavailable.setAttribute('aria-label','Aper\u00e7u indisponible : droits non admissibles ou en attente');unavailable.textContent='Aper\u00e7u indisponible \u00b7 droits en attente';media.append(unavailable)}const body=document.createElement('div');body.className='photo-body';const name=document.createElement('div');name.className='photo-name';name.textContent=r.scientificName??'Esp\u00e8ce non renseign\u00e9e';const meta=document.createElement('div');meta.className='photo-meta';const rights=r.eligibility==='eligible'?'Licence admissible':'Licence en attente';const identification=r.identification?.status==='unverified'?'Identification communautaire non v\u00e9rifi\u00e9e':(r.identification?.status??'Identification non renseign\u00e9e');meta.textContent=(r.license??'Licence en attente')+' \u00b7 '+rights+' \u00b7 '+identification;body.append(name,meta);const author=document.createElement('div');author.className='photo-meta';author.textContent=r.author??'Auteur non renseign\u00e9';body.append(author);if(r.occurrenceId){const link=document.createElement('a');link.href='https://www.gbif.org/occurrence/'+encodeURIComponent(r.occurrenceId);link.target='_blank';link.rel='noopener noreferrer';link.textContent='Fiche GBIF';body.append(link)}const label=document.createElement('label');label.className='select-hit';const check=document.createElement('input');check.type='checkbox';check.className='photo-select';check.dataset.photoId=r.photoId;check.setAttribute('aria-label','S\u00e9lectionner '+(r.scientificName??'esp\u00e8ce non renseign\u00e9e')+' ('+(r.occurrenceId??r.photoId)+') photo '+r.photoId+' \u00b7 '+(r.license??'droits en attente'));check.checked=selected.has(r.photoId);check.disabled=jobActive||searchBusy||!safe;check.addEventListener('change',()=>{check.checked?selected.add(r.photoId):selected.delete(r.photoId);update()});label.append(check,document.createTextNode('S\u00e9lectionner'));body.append(label);card.append(body);return card}));countEl.textContent=records.length+' photo'+(records.length===1?'':'s')+' GBIF \u00b7 maximum 50';if(records.length===0){const empty=document.createElement('div');empty.className='empty';empty.textContent='Aucun r\u00e9sultat GBIF admissible pour cette recherche.';rowsEl.replaceChildren(empty)}update();setAmbient()}
-searchButton.onclick=async()=>{if(jobActive||searchBusy)return;searchBusy=true;update();statusEl.textContent='Recherche GBIF en cours\u2026';try{const r=await fetch('/api/search',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({limit:50})}),data=await r.json();if(!r.ok)throw Error(data.error);records=data.records;searchId=data.searchId;selected.clear();render();statusEl.textContent=records.length+' enregistrement'+(records.length===1?'':'s')+' re\u00e7u'+(records.length===1?'':'s')+'. Seules les photos avec une licence admissible peuvent \u00eatre s\u00e9lectionn\u00e9es.'}catch(e){statusEl.textContent='Erreur de recherche : '+e.message}finally{searchBusy=false;update()}}
-async function poll(jobId,retries=0){try{const response=await fetch('/api/jobs/'+encodeURIComponent(jobId));if(!response.ok)throw Error('HTTP '+response.status);const job=await response.json(),percent=job.total?Math.round(job.completed/job.total*100):0;const state=job.status==='running'?'En cours':job.status==='complete'?'Termin\u00e9':'Erreur';statusEl.textContent=state+' \u00b7 '+job.completed+' / '+job.total+' photos'+(job.error?'\nErreur : '+job.error:'');paintProgress(job,percent,state);jobDetails.hidden=!(job.results?.length||job.error);resultsEl.textContent=JSON.stringify(job.results??[],null,2);if(job.status==='running')setTimeout(()=>poll(jobId),500);else{jobActive=false;if(job.status==='error')floating.hidden=true;update()}}catch(e){statusEl.textContent='Erreur de progression : '+e.message;if(retries<3)setTimeout(()=>poll(jobId,retries+1),1000);else{statusEl.textContent='Suivi interrompu apr\u00e8s quatre tentatives. V\u00e9rifiez le manifeste local avant de relancer.';floating.hidden=true;jobActive=false;update()}}}
-downloadButton.onclick=async()=>{if(jobActive||searchBusy)return;const photoIds=[...selected];if(photoIds.length===0)return;jobActive=true;update();jobDetails.hidden=true;resultsEl.textContent='';floating.hidden=true;statusEl.textContent='D\u00e9marrage du t\u00e9l\u00e9chargement...';progressState.textContent='Pr\u00e9paration du t\u00e9l\u00e9chargement';progressPercent.textContent='0 %';progressFill.style.width='0%';try{const r=await fetch('/api/downloads',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({searchId,photoIds})}),data=await r.json();if(!r.ok)throw Error(data.error);statusEl.textContent='T\u00e9l\u00e9chargement lanc\u00e9.';poll(data.id)}catch(e){statusEl.textContent='Erreur de t\u00e9l\u00e9chargement : '+e.message;jobActive=false;update()}}
-</script></body></html>`;
+const asset = (file) => readFile(new URL('./web/' + file, import.meta.url), 'utf8');
+const styles = await asset('style.css'),
+  client = (await asset('client.js')) + '\n' + (await asset('views.js'));
+const html = (await asset('index.html'))
+  .replace('/*styles*/', () => styles)
+  .replace('/*client*/', () => client);
 
-function json(res,status,value){res.writeHead(status,{'content-type':'application/json; charset=utf-8','cache-control':'no-store'});res.end(JSON.stringify(value))}
-async function body(req){let text='';for await(const chunk of req){text+=chunk;if(text.length>100_000)throw new RangeError('request body too large')}return text?JSON.parse(text):{}}
-const nameFor=id=>`${createHash('sha256').update(String(id)).digest('hex').slice(0,40)}.img`;
+function accepts(filter, license) {
+  if (filter === 'all') return true;
+  if (classifyLicense(license) !== 'eligible') return false;
+  const kind = /zero|cc0/i.test(license) ? 'cc0' : /sa/i.test(license) ? 'by-sa' : 'by';
+  return filter === 'eligible' || kind === filter;
+}
 
-export function createUfdServer({fetchImpl,dataDir=resolve(process.cwd(),'data'),connector,fs={mkdir,readFile,rename,unlink,writeFile},pipeline=collect,download=downloadEligible,recover=recoverCompletedDownload}={}){
-  const gbif=connector??new GbifOccurrenceConnector({fetchImpl}),jobs=new Map(),searches=new Map(),latestRightsByUrl=new Map();let jobQueue=Promise.resolve();
-  const server=createServer(async(req,res)=>{try{
-    const url=new URL(req.url,'http://127.0.0.1');
-    if(req.method==='GET'&&url.pathname==='/'){res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});res.end(html);return}
-    if(req.method==='POST'&&url.pathname==='/api/search'){
-      const input=await body(req),limit=input.limit??MAX;if(!Number.isInteger(limit)||limit<1||limit>MAX)return json(res,400,{error:'limit must be an integer from 1 to 50'});
-      const prior=jobQueue;let release;jobQueue=new Promise(resolve=>{release=resolve});await prior;try{const records=await gbif.search({taxa:GBIF_TAXA,limit}),searchId=randomUUID();for(const record of records)if(record.mediaUrl)latestRightsByUrl.set(record.mediaUrl,record.license);searches.set(searchId,records);while(searches.size>16)searches.delete(searches.keys().next().value);return json(res,200,{searchId,records:records.map(r=>({...r,eligibility:classifyLicense(r.license)})),maximum:MAX,taxa:GBIF_TAXA})}finally{release()}
+function json(res, status, value) {
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'cache-control': 'no-store',
+  });
+  res.end(JSON.stringify(value));
+}
+async function body(req) {
+  req.setEncoding('utf8');
+  let text = '';
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > 100_000) throw new RangeError('request body too large');
+  }
+  const value = text ? JSON.parse(text) : {};
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new InputError('Expected object');
+  return value;
+}
+const nameFor = (id) => `${createHash('sha256').update(String(id)).digest('hex').slice(0, 40)}.img`;
+
+export function createUfdServer({
+  fetchImpl,
+  dataDir,
+  connector,
+  persistWorkspace = !!dataDir || (!connector && !fetchImpl),
+  fs = { mkdir, readFile, rename, unlink, writeFile },
+  pipeline = collect,
+  download = downloadEligible,
+  recover = recoverCompletedDownload,
+} = {}) {
+  dataDir ??= resolve(process.cwd(), 'data');
+  const registry = registryFor(connector ?? new GbifOccurrenceConnector({ fetchImpl })),
+    catalog = workspace(dataDir, registry, persistWorkspace),
+    jobs = new Map(),
+    searches = new Map(),
+    latestRightsByUrl = new Map();
+  let jobQueue = Promise.resolve();
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      if (
+        !/^127\.0\.0\.1(:\d+)?$/.test(req.headers.host) &&
+        !/^localhost(:\d+)?$/.test(req.headers.host)
+      )
+        return json(res, 403, { error: 'Local access only' });
+      if (
+        req.method === 'POST' &&
+        req.headers.origin &&
+        req.headers.origin !== 'http://' + req.headers.host
+      )
+        return json(res, 403, { error: 'Invalid origin' });
+      if (
+        req.method === 'POST' &&
+        !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')
+      )
+        return json(res, 415, { error: 'Expected JSON' });
+      if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
+        if (req.method === 'POST') await catalog.command(await body(req));
+        return json(res, 200, await catalog.snapshot());
+      }
+      if (req.method === 'GET' && url.pathname === '/api/jobs')
+        return json(res, 200, [...jobs.values()].reverse());
+      if (req.method === 'GET' && url.pathname === '/api/manifest') {
+        const data = await manifest(dataDir, url.searchParams.get('folder'));
+        if (!data) return json(res, 404, { error: 'No manifest' });
+        res.setHeader('content-disposition', 'attachment; filename="manifest.json"');
+        return json(res, 200, data);
+      }
+      if (req.method === 'GET' && url.pathname === '/') {
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'cache-control': 'no-store',
+        });
+        res.end(html);
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/search') {
+        const input = await body(req),
+          limit = input.limit ?? MAX;
+        if (!Number.isInteger(limit) || limit < 1 || limit > MAX)
+          return json(res, 400, { error: 'limit must be an integer from 1 to 50' });
+        const { query = 'champignons', license = 'all', source = 'GBIF', type = 'image' } = input;
+        if (
+          typeof query !== 'string' ||
+          query.length > 250 ||
+          !['all', 'eligible', 'cc0', 'by', 'by-sa'].includes(license) ||
+          !(await catalog.enabled(source)) ||
+          type !== 'image'
+        )
+          return json(res, 400, { error: 'Invalid search options' });
+        const { client: provider, resolve: resolveTaxa } = registry.get(source);
+        const taxa = resolveTaxa(query);
+        if (!taxa.length) return json(res, 400, { error: 'unknownTaxon' });
+        const acceptLicense = (value) => accepts(license, value);
+        const prior = jobQueue;
+        let release;
+        jobQueue = new Promise((resolve) => {
+          release = resolve;
+        });
+        await prior;
+        try {
+          if (!(await catalog.enabled(source))) throw new InputError('Source disabled');
+          const records = (await provider.search({ taxa, limit, acceptLicense }))
+              .filter((r) => acceptLicense(r.license))
+              .slice(0, limit),
+            searchId = randomUUID();
+          for (const record of records)
+            if (record.mediaUrl) latestRightsByUrl.set(record.mediaUrl, record.license);
+          await catalog.remember({ query, source, license, limit, count: records.length });
+          searches.set(searchId, { records, source, provider, query });
+          while (searches.size > 16) searches.delete(searches.keys().next().value);
+          return json(res, 200, {
+            searchId,
+            records: records
+              .filter((r) => acceptLicense(r.license))
+              .slice(0, limit)
+              .map((r) => ({ ...r, eligibility: classifyLicense(r.license) })),
+            maximum: MAX,
+            taxa,
+          });
+        } finally {
+          release();
+        }
+      }
+      const preview = req.method === 'GET' && url.pathname.match(/^\/api\/previews\/(.+)$/);
+      if (preview) {
+        let photoId;
+        try {
+          photoId = decodeURIComponent(preview[1]);
+        } catch {
+          return json(res, 400, { error: 'invalid photo id' });
+        }
+        const search = searches.get(url.searchParams.get('searchId'));
+        const provider = search?.provider;
+        const record = (search?.records ?? []).find((item) => item.photoId === photoId);
+        if (
+          !record ||
+          !(await catalog.enabled(search.source)) ||
+          classifyLicense(record.license) !== 'eligible'
+        )
+          return json(res, 404, { error: 'preview is not eligible' });
+        const response = await provider.rateLimitedFetch(
+          record.mediaUrl,
+          { headers: { accept: 'image/png,image/jpeg,image/gif,image/webp' } },
+          (currentUrl, request) => {
+            if (request.redirected)
+              throw new Error('preview source redirected; refusing unverifiable attribution');
+            const assessment = provider.getMediaLicenseAssessment?.(currentUrl);
+            if (assessment?.eligibility !== 'eligible')
+              throw new Error('preview rights are unknown or pending');
+          },
+        );
+        const mediaType = response.headers
+          .get('content-type')
+          ?.split(';', 1)[0]
+          .trim()
+          .toLowerCase();
+        if (
+          !response.ok ||
+          !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(mediaType)
+        )
+          return json(res, 502, { error: 'source did not return a supported raster image' });
+        const reader = response.body?.getReader();
+        if (!reader) return json(res, 502, { error: 'image response has no body' });
+        const chunks = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > 10_000_000) {
+              await reader.cancel();
+              return json(res, 413, { error: 'preview exceeds the 10 MB limit' });
+            }
+            chunks.push(Buffer.from(value));
+          }
+        } finally {
+          reader.releaseLock();
+        }
+        res.writeHead(200, {
+          'content-type': response.headers.get('content-type'),
+          'content-length': String(size),
+          'cache-control': 'no-store',
+          'x-content-type-options': 'nosniff',
+        });
+        res.end(Buffer.concat(chunks));
+        return;
+      }
+      if (req.method === 'POST' && url.pathname === '/api/downloads') {
+        const input = await body(req),
+          ids = input.photoIds,
+          search = searches.get(input.searchId),
+          provider = search?.provider,
+          searchRecords = search?.records;
+        if (search && !(await catalog.enabled(search.source)))
+          throw new InputError('Source disabled');
+        if (
+          !Array.isArray(ids) ||
+          ids.length < 1 ||
+          ids.length > MAX ||
+          new Set(ids).size !== ids.length
+        )
+          return json(res, 400, { error: 'photoIds must contain 1 to 50 unique searched records' });
+        const selected = ids.map((id) => searchRecords?.find((r) => r.photoId === id));
+        if (selected.some((r) => !r || classifyLicense(r.license) !== 'eligible'))
+          return json(res, 400, {
+            error:
+              'Every selected record must belong to this reviewed search and have eligible rights',
+          });
+        if (
+          selected.some(
+            (record) =>
+              latestRightsByUrl.has(record.mediaUrl) &&
+              latestRightsByUrl.get(record.mediaUrl) !== record.license,
+          )
+        )
+          return json(res, 409, {
+            error:
+              'License changed since this search; run a new search and review the current license',
+          });
+        const folder = input.folder ?? '';
+        const root = await datasetRoot(dataDir, folder);
+        const id = randomUUID(),
+          job = {
+            id,
+            folder,
+            query: search.query,
+            source: search.source,
+            started: new Date().toISOString(),
+            status: 'running',
+            total: selected.length,
+            completed: 0,
+            results: [],
+            error: null,
+          };
+        jobs.set(id, job);
+        json(res, 202, job);
+        void (async () => {
+          let release;
+          const prior = jobQueue;
+          jobQueue = new Promise((resolve) => {
+            release = resolve;
+          });
+          await prior;
+          try {
+            const deduper = createSha256Deduper();
+            const currentSelection = selected;
+            for (const record of currentSelection) {
+              const assessment = provider.getMediaLicenseAssessment?.(record.mediaUrl),
+                latestLicense = latestRightsByUrl.get(record.mediaUrl);
+              if (
+                (latestLicense !== undefined && latestLicense !== record.license) ||
+                (typeof provider.getMediaLicenseAssessment === 'function' &&
+                  (assessment?.eligibility !== 'eligible' || assessment.license !== record.license))
+              )
+                throw new Error(
+                  'license changed since this search; run a new search and review the current license',
+                );
+            }
+            const selectedIds = new Set(ids),
+              guardedConnector = {
+                getMediaLicenseAssessment: (mediaUrl) => {
+                  const record = currentSelection.find((item) => item.mediaUrl === mediaUrl),
+                    assessment = provider.getMediaLicenseAssessment?.(mediaUrl);
+                  if (
+                    record &&
+                    ((latestRightsByUrl.has(mediaUrl) &&
+                      latestRightsByUrl.get(mediaUrl) !== record.license) ||
+                      (assessment && assessment.license !== record.license))
+                  )
+                    return {
+                      eligibility: 'pending',
+                      license: 'PENDING: license changed since user review',
+                    };
+                  return assessment;
+                },
+                search: async () => currentSelection,
+              };
+            const manifestPath = join(root, 'manifest.json');
+            let previousManifest = { records: [] };
+            try {
+              previousManifest = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
+            } catch (e) {
+              if (e.code !== 'ENOENT') throw e;
+            }
+            const selectedPrevious = {
+              records: previousManifest.records.filter((r) => selectedIds.has(r.photoId)),
+            };
+            const manifest = await pipeline(guardedConnector, {
+              limit: ids.length,
+              previousManifest: selectedPrevious,
+              persistManifest: async (value) => {
+                const merged = new Map(
+                  previousManifest.records
+                    .filter((r) => !selectedIds.has(r.photoId))
+                    .map((r) => [r.photoId, r]),
+                );
+                for (const record of value.records) merged.set(record.photoId, record);
+                await fs.mkdir(root, { recursive: true });
+                const staged = manifestPath + '.' + randomUUID() + '.tmp';
+                try {
+                  await fs.writeFile(
+                    staged,
+                    JSON.stringify({ ...value, records: [...merged.values()] }, null, 2) + '\n',
+                    { flag: 'wx' },
+                  );
+                  await fs.rename(staged, manifestPath);
+                } finally {
+                  await fs.unlink(staged).catch(() => {});
+                }
+              },
+              recoverRecord: (record) =>
+                recover(record, { destination: join(root, 'downloads', nameFor(record.photoId)) }),
+              downloadRecord: async (record) => {
+                if (
+                  !selectedIds.has(record.photoId) ||
+                  classifyLicense(record.license) !== 'eligible'
+                )
+                  throw new Error('record license is not eligible for download');
+                await fs.mkdir(join(root, 'downloads'), { recursive: true });
+                const current = provider.getMediaLicenseAssessment?.(record.mediaUrl);
+                if (
+                  typeof provider.getMediaLicenseAssessment === 'function' &&
+                  current?.eligibility !== 'eligible'
+                )
+                  throw new Error('record license is not eligible for download');
+                const result = await download(record, {
+                  destination: join(root, 'downloads', nameFor(record.photoId)),
+                  fetchImpl: (url, options) =>
+                    provider.rateLimitedFetch(url, options, (currentUrl, request) => {
+                      if (request.redirected)
+                        throw new Error(
+                          'download source redirected; refusing unverifiable attribution',
+                        );
+                      const assessment = provider.getMediaLicenseAssessment?.(currentUrl);
+                      if (assessment?.eligibility !== 'eligible')
+                        throw new Error(
+                          'record license is unknown or pending and cannot be downloaded',
+                        );
+                    }),
+                  deduper,
+                });
+                return result;
+              },
+              onRecordComplete: (record) => {
+                job.completed++;
+                job.results.push({
+                  photoId: record.photoId,
+                  eligibility: classifyLicense(record.license),
+                  download: record.download ?? null,
+                  error: record.downloadError ?? null,
+                });
+              },
+            });
+            job.results = manifest.records
+              .filter((r) => selectedIds.has(r.photoId))
+              .map((r) => ({
+                photoId: r.photoId,
+                eligibility: classifyLicense(r.license),
+                download: r.download ?? null,
+                error: r.downloadError ?? null,
+              }));
+            job.completed = job.results.length;
+            job.status = 'complete';
+          } catch (e) {
+            job.status = 'error';
+            job.error = e instanceof Error ? e.message : 'download failed';
+          } finally {
+            release();
+          }
+        })();
+        return;
+      }
+      const match = req.method === 'GET' && url.pathname.match(/^\/api\/jobs\/([\w-]+)$/);
+      if (match) {
+        const job = jobs.get(match[1]);
+        return job ? json(res, 200, job) : json(res, 404, { error: 'job not found' });
+      }
+      json(res, 404, { error: 'not found' });
+    } catch (e) {
+      json(
+        res,
+        e instanceof SyntaxError || e instanceof InputError || e.message === 'unknownTaxon'
+          ? 400
+          : 500,
+        {
+          error: e instanceof Error ? e.message : 'request failed',
+        },
+      );
     }
-    const preview=req.method==='GET'&&url.pathname.match(/^\/api\/previews\/(.+)$/);
-    if(preview){
-      let photoId;try{photoId=decodeURIComponent(preview[1])}catch{return json(res,400,{error:'invalid photo id'})}
-      const record=(searches.get(url.searchParams.get('searchId'))??[]).find(item=>item.photoId===photoId);if(!record||classifyLicense(record.license)!=='eligible')return json(res,404,{error:'preview is not eligible'});
-      const response=await gbif.rateLimitedFetch(record.mediaUrl,{headers:{accept:'image/png,image/jpeg,image/gif,image/webp'}},(currentUrl,request)=>{if(request.redirected)throw new Error('preview source redirected; refusing unverifiable attribution');const assessment=gbif.getMediaLicenseAssessment?.(currentUrl);if(assessment?.eligibility!=='eligible')throw new Error('preview rights are unknown or pending')});
-      const mediaType=response.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase();if(!response.ok||!['image/png','image/jpeg','image/gif','image/webp'].includes(mediaType))return json(res,502,{error:'source did not return a supported raster image'});
-      const reader=response.body?.getReader();if(!reader)return json(res,502,{error:'image response has no body'});const chunks=[];let size=0;
-      try{for(;;){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>10_000_000){await reader.cancel();return json(res,413,{error:'preview exceeds the 10 MB limit'})}chunks.push(Buffer.from(value))}}finally{reader.releaseLock()}
-      res.writeHead(200,{'content-type':response.headers.get('content-type'),'content-length':String(size),'cache-control':'no-store','x-content-type-options':'nosniff'});res.end(Buffer.concat(chunks));return;
-    }
-    if(req.method==='POST'&&url.pathname==='/api/downloads'){
-      const input=await body(req),ids=input.photoIds,searchRecords=searches.get(input.searchId);if(!Array.isArray(ids)||ids.length<1||ids.length>MAX||new Set(ids).size!==ids.length)return json(res,400,{error:'photoIds must contain 1 to 50 unique searched records'});
-      const selected=ids.map(id=>searchRecords?.find(r=>r.photoId===id));if(selected.some(r=>!r||classifyLicense(r.license)!=='eligible'))return json(res,400,{error:'Every selected record must belong to this reviewed search and have eligible rights'});
-      if(selected.some(record=>latestRightsByUrl.has(record.mediaUrl)&&latestRightsByUrl.get(record.mediaUrl)!==record.license))return json(res,409,{error:'License changed since this search; run a new search and review the current license'});
-      const id=randomUUID(),job={id,status:'running',total:selected.length,completed:0,results:[],error:null};jobs.set(id,job);json(res,202,job);
-      void(async()=>{let release;const prior=jobQueue;jobQueue=new Promise(resolve=>{release=resolve});await prior;try{
-        const currentSelection=selected;for(const record of currentSelection){const assessment=gbif.getMediaLicenseAssessment?.(record.mediaUrl),latestLicense=latestRightsByUrl.get(record.mediaUrl);if((latestLicense!==undefined&&latestLicense!==record.license)||(typeof gbif.getMediaLicenseAssessment==='function'&&(assessment?.eligibility!=='eligible'||assessment.license!==record.license)))throw new Error('license changed since this search; run a new search and review the current license')}const selectedIds=new Set(ids),guardedConnector={getMediaLicenseAssessment:mediaUrl=>{const record=currentSelection.find(item=>item.mediaUrl===mediaUrl),assessment=gbif.getMediaLicenseAssessment?.(mediaUrl);if(record&&((latestRightsByUrl.has(mediaUrl)&&latestRightsByUrl.get(mediaUrl)!==record.license)||(assessment&&assessment.license!==record.license)))return{eligibility:'pending',license:'PENDING: license changed since user review'};return assessment},search:async()=>currentSelection};
-        const manifestPath=join(dataDir,'manifest.json');let previousManifest={records:[]};try{previousManifest=JSON.parse(await fs.readFile(manifestPath,'utf8'))}catch(e){if(e.code!=='ENOENT')throw e}
-        const selectedPrevious={records:previousManifest.records.filter(r=>selectedIds.has(r.photoId))};const manifest=await pipeline(guardedConnector,{limit:ids.length,previousManifest:selectedPrevious,persistManifest:async value=>{const merged=new Map(previousManifest.records.filter(r=>!selectedIds.has(r.photoId)).map(r=>[r.photoId,r]));for(const record of value.records)merged.set(record.photoId,record);await fs.mkdir(dataDir,{recursive:true});const staged=manifestPath+'.'+randomUUID()+'.tmp';try{await fs.writeFile(staged,JSON.stringify({...value,records:[...merged.values()]},null,2)+'\n',{flag:'wx'});await fs.rename(staged,manifestPath)}finally{await fs.unlink(staged).catch(()=>{})}},recoverRecord:record=>recover(record,{destination:join(dataDir,'downloads',nameFor(record.photoId))}),downloadRecord:async record=>{if(!selectedIds.has(record.photoId)||classifyLicense(record.license)!=='eligible')throw new Error('record license is not eligible for download');await fs.mkdir(join(dataDir,'downloads'),{recursive:true});const current=gbif.getMediaLicenseAssessment?.(record.mediaUrl);if(typeof gbif.getMediaLicenseAssessment==='function'&&current?.eligibility!=='eligible')throw new Error('record license is not eligible for download');const result=await download(record,{destination:join(dataDir,'downloads',nameFor(record.photoId)),fetchImpl:(url,options)=>gbif.rateLimitedFetch(url,options,(currentUrl,request)=>{if(request.redirected)throw new Error('download source redirected; refusing unverifiable attribution');const assessment=gbif.getMediaLicenseAssessment?.(currentUrl);if(assessment?.eligibility!=='eligible')throw new Error('record license is unknown or pending and cannot be downloaded')}),deduper:createSha256Deduper()});return result},onRecordComplete:record=>{job.completed++;job.results.push({photoId:record.photoId,eligibility:classifyLicense(record.license),download:record.download??null,error:record.downloadError??null})}});
-        job.results=manifest.records.filter(r=>selectedIds.has(r.photoId)).map(r=>({photoId:r.photoId,eligibility:classifyLicense(r.license),download:r.download??null,error:r.downloadError??null}));job.completed=job.results.length;job.status='complete';
-      }catch(e){job.status='error';job.error=e instanceof Error?e.message:'download failed'}finally{release()}})();return;
-    }
-    const match=req.method==='GET'&&url.pathname.match(/^\/api\/jobs\/([\w-]+)$/);if(match){const job=jobs.get(match[1]);return job?json(res,200,job):json(res,404,{error:'job not found'})}
-    json(res,404,{error:'not found'});
-  }catch(e){json(res,e instanceof SyntaxError?400:500,{error:e instanceof Error?e.message:'request failed'})}});
+  });
   return server;
 }
 
-if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){const port=Number(process.env.PORT??4173);if(!Number.isInteger(port)||port<1||port>65535)throw new RangeError('PORT must be between 1 and 65535');const server=createUfdServer();server.listen(port,'127.0.0.1',()=>console.log(`UFD ready at http://127.0.0.1:${port}/ � data folder: ${resolve('data')}`))}
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const port = Number(process.env.PORT ?? 4173);
+  if (!Number.isInteger(port) || port < 1 || port > 65535)
+    throw new RangeError('PORT must be between 1 and 65535');
+  const server = createUfdServer();
+  server.listen(port, '127.0.0.1', () =>
+    console.log(`UFD ready at http://127.0.0.1:${port}/ � data folder: ${resolve('data')}`),
+  );
+}

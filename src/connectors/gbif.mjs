@@ -58,7 +58,7 @@ async function publicInternetFetch(input, options = {}) {
     const headers = options.headers instanceof Headers ? Object.fromEntries(options.headers) : options.headers;
     const request = requestImpl(url, {
       method: options.method ?? 'GET', headers, signal: options.signal,
-      lookup: (_name, _opts, callback) => callback(null, selected.address, selected.family),
+      lookup: (_name, opts, callback) => opts.all ? callback(null, [selected]) : callback(null, selected.address, selected.family),
     }, incoming => {
       const responseHeaders = new Headers();
       for (const [name, value] of Object.entries(incoming.headers)) if (value !== undefined) {
@@ -85,7 +85,9 @@ export class GbifOccurrenceConnector extends SourceConnector {
     this.requestQueue = Promise.resolve();
   }
   async request(url) {
-    const response = await this.rateLimitedFetch(url, { headers: { accept: 'application/json' } });
+    const headers = { accept: 'application/json', 'user-agent': 'UniversalDataForge/1.0 (+https://github.com/crosscrypto75/Universal-Data-Forge)' };
+    if (this.fetchImpl === publicInternetFetch && this.lastRequest) await this.sleep(1500);
+    const response = await this.rateLimitedFetch(url, { headers });
     if (!response.ok) throw new Error(`GBIF request failed (${response.status})`);
     return response.json();
   }
@@ -127,8 +129,8 @@ export class GbifOccurrenceConnector extends SourceConnector {
     this.requestQueue = request.catch(() => {});
     return request;
   }
-  async search({ taxa = GBIF_TAXA, limit = 50 } = {}) {
-    if (!Array.isArray(taxa) || taxa.some(t => !GBIF_TAXA.includes(t))) throw new RangeError('Only the six configured taxa may be searched');
+  async search({ taxa = GBIF_TAXA, limit = 50, acceptLicense } = {}) {
+    if (!Array.isArray(taxa) || taxa.length > 50 || taxa.some(t => typeof t !== 'string' || !/^[a-z][a-z-]{1,60} [a-z][a-z-]{1,60}$/i.test(t))) throw new RangeError('Expected scientific species names');
     if (!Number.isInteger(limit) || limit < 0 || limit > 50) throw new RangeError('limit must be an integer from 0 to 50');
     if (limit === 0) { this.mediaLicenseClaims = new Map(); return []; }
     const out = [];
@@ -136,7 +138,10 @@ export class GbifOccurrenceConnector extends SourceConnector {
     for (let index = 0; index < taxa.length; index += 1) {
       const name = taxa[index];
       const match = await this.request(`${API}/species/match?name=${encodeURIComponent(name)}&strict=true`);
-      if (!Number.isInteger(match.usageKey) || match.rank !== 'SPECIES' || match.kingdom?.toLowerCase() !== 'fungi' || match.canonicalName?.toLowerCase() !== name.toLowerCase()) continue;
+      if (!Number.isInteger(match.usageKey) || match.rank !== 'SPECIES' || !match.kingdom || (match.matchType && match.matchType !== 'EXACT') || match.canonicalName?.toLowerCase() !== name.toLowerCase()) {
+        if (!GBIF_TAXA.includes(name)) throw new RangeError('unknownTaxon');
+        continue;
+      }
       const remaining = Math.max(1, limit - out.length);
       const taxaRemaining = taxa.length - index;
       const quota = Math.max(1, Math.ceil(remaining / taxaRemaining));
@@ -157,11 +162,11 @@ export class GbifOccurrenceConnector extends SourceConnector {
           }
           for (const media of occurrence.media ?? []) {
             const occurrenceName = occurrence.canonicalName || String(occurrence.scientificName || '').trim().split(/\s+/).slice(0, 2).join(' ');
-            if (!media.identifier || media.type !== 'StillImage' || occurrence.kingdom?.toLowerCase() !== 'fungi' || occurrence.taxonKey !== match.usageKey || occurrence.taxonRank !== 'SPECIES' || occurrenceName.toLowerCase() !== name.toLowerCase()) continue;
+            if (!media.identifier || media.type !== 'StillImage' || occurrence.kingdom?.toLowerCase() !== match.kingdom.toLowerCase() || occurrence.taxonKey !== match.usageKey || occurrence.taxonRank !== 'SPECIES' || occurrenceName.toLowerCase() !== name.toLowerCase()) continue;
             let record;
             try { record = normalizePhotoRecord({ photoId: `${occurrence.key}:${media.identifier}`, sourceUrl: media.identifier, license: media.license?.trim() || 'PENDING: license missing' }); }
             catch { continue; }
-            const candidate = { ...record, occurrenceId: String(occurrence.key), datasetUrl: occurrence.datasetKey ? `https://www.gbif.org/dataset/${occurrence.datasetKey}` : (occurrence.references || null), sourceUrl: occurrence.references || null, scientificName: occurrence.scientificName || name, taxonKey: occurrence.taxonKey ?? match.usageKey, creator: media.creator || media.rightsHolder || null, license: media.license || null, mediaUrl: record.sourceUrl, identification: { confidence: 'unverified', status: 'community occurrence; identification not independently verified' }, eligibility: classifyLicense(media.license) };
+            const candidate = { ...record, source: 'GBIF', kingdom: match.kingdom, occurrenceId: String(occurrence.key), datasetUrl: occurrence.datasetKey ? `https://www.gbif.org/dataset/${occurrence.datasetKey}` : (occurrence.references || null), sourceUrl: occurrence.references || null, scientificName: occurrence.scientificName || name, taxonKey: occurrence.taxonKey ?? match.usageKey, creator: media.creator || media.rightsHolder || null, license: media.license || null, mediaUrl: record.sourceUrl, identification: { confidence: 'unverified', status: 'community occurrence; identification not independently verified' }, eligibility: classifyLicense(media.license) };
             const existing = candidates.get(media.identifier);
             if (!existing) { candidates.set(media.identifier, candidate); continue; }
             existing.occurrenceIds = [...new Set([...(existing.occurrenceIds ?? [existing.occurrenceId]), candidate.occurrenceId])];
@@ -175,7 +180,8 @@ export class GbifOccurrenceConnector extends SourceConnector {
         if (!occurrences.length || page.endOfRecords === true || (page.endOfRecords === undefined && occurrences.length < 50)) break;
         offset += occurrences.length;
       }
-      out.push(...[...candidates.values()].slice(0, quota));
+      const matches = [...candidates.values()];
+      out.push(...(acceptLicense ? matches.filter(r => acceptLicense(r.license)) : matches).slice(0, quota));
     }
     this.mediaLicenseClaims = claimsByMediaUrl;
     const unique = new Map();
@@ -196,7 +202,7 @@ export class GbifOccurrenceConnector extends SourceConnector {
         current.licenseClaims = [...claims];
       }
     }
-    return [...unique.values()].slice(0, limit);
+    return [...unique.values()].filter(r => !acceptLicense || acceptLicense(r.license)).slice(0, limit);
   }
   getMediaLicenseAssessment(mediaUrl) {
     const normalizedMediaUrl = mediaIdentity(mediaUrl);
