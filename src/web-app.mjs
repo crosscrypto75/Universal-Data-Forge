@@ -1,3 +1,4 @@
+import { benchmarkService } from './benchmark-service.mjs';
 import { blindEvaluation } from './blind-evaluation.mjs';
 import { isSealedDigest } from './blind-vault.mjs';
 import { trainingService } from './training-service.mjs';
@@ -37,6 +38,7 @@ const styles = await asset('style.css'),
     (await asset('dataset-library.js')) + '\n' +
     (await asset('training-view.js')) + '\n' +
     (await asset('blind-view.js')) + '\n' +
+    (await asset('benchmark-view.js')) + '\n' +
     (await asset('views.js'));
 const html = (await asset('index.html'))
   .replace('/*styles*/', () => styles)
@@ -94,6 +96,7 @@ export function createUfdServer({
     splits = splitService(library),
     training = trainingService(dataDir, splits),
     evaluation = blindEvaluation(dataDir, library, training),
+    benchmarks = benchmarkService(dataDir, evaluation),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
@@ -153,6 +156,24 @@ export function createUfdServer({
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
+      }
+      if (url.pathname === '/api/benchmarks/registry' && req.method === 'GET')
+        return json(res, 200, benchmarks.registry());
+      if (url.pathname === '/api/benchmarks/runs') {
+        if (req.method === 'GET') return json(res, 200, await benchmarks.list());
+        if (req.method === 'POST') return json(res, 202, await benchmarks.start(await body(req)));
+      }
+      if (url.pathname === '/api/benchmarks/compare' && req.method === 'POST')
+        return json(res, 200, await benchmarks.compare((await body(req)).ids));
+      if (url.pathname === '/api/benchmarks/export' && req.method === 'POST') {
+        const { ids, format } = await body(req);
+        const exported = await benchmarks.exportReport(ids, format);
+        res.writeHead(200, {
+          'content-type': format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json; charset=utf-8',
+          'content-disposition': 'attachment; filename="ufd-benchmark.' + format + '"',
+          'cache-control': 'no-store', 'x-content-type-options': 'nosniff',
+        });
+        return res.end(exported);
       }
       if (url.pathname === '/api/evaluation/models' && req.method === 'GET')
         return json(res, 200, await evaluation.models());
@@ -684,7 +705,7 @@ export function createUfdServer({
       );
     }
   });
-  server.once('close', () => { evaluation.shutdown(); training.shutdown(); });
+  server.once('close', () => { benchmarks.shutdown(); evaluation.shutdown(); training.shutdown(); });
   return server;
 }
 

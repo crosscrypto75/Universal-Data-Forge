@@ -5,7 +5,8 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
   const status = el('p');
   status.setAttribute('role', 'status');
   const history = el('section');
-  section.append(form, status, history);
+  section.append(el('p', t('Les consultations répétées du test final peuvent compromettre son indépendance.',
+    'Repeated consultation of the final test can compromise its independence.')), form, status, history);
   panel.append(section);
   const field = (caption) => {
     const label = el('label', caption + ' ');

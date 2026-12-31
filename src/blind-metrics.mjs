@@ -1,13 +1,17 @@
 export function classificationMetrics(classes, pairs) {
   const matrix = classes.map(() => classes.map(() => 0));
   let correct = 0;
+  const times = [];
   let totalNs = 0;
   for (const { target, index, elapsedNs } of pairs) {
     matrix[target][index]++;
     if (target === index) correct++;
     totalNs += elapsedNs;
+    times.push(elapsedNs);
   }
+  times.sort((a, b) => a - b);
   const count = pairs.length;
+  const quantileMs = (fraction) => times[Math.ceil(count * fraction) - 1] / 1e6;
   const accuracy = correct / count;
   const z2 = 1.959963984540054 ** 2;
   const center = (accuracy + z2 / (2 * count)) / (1 + z2 / count);
@@ -26,7 +30,7 @@ export function classificationMetrics(classes, pairs) {
   });
   return {
     count, correct, accuracy, confusionMatrix: { classes, cells: matrix },
-    perClass, inferenceMs: { total: totalNs / 1e6, mean: totalNs / count / 1e6 },
+    perClass, inferenceMs: { total: totalNs / 1e6, mean: totalNs / count / 1e6, p50: quantileMs(0.5), p95: quantileMs(0.95) },
     abstentionRate: null,
     accuracyInterval95: { method: 'Wilson', lower: Math.max(0, center - half), upper: Math.min(1, center + half) },
     limitations: {

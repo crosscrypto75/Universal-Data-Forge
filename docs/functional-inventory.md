@@ -112,3 +112,14 @@ The CPU adapter accepts non-interlaced 8-bit PNG images with verified, frozen cl
 | Versioning, integrity and restart | Verified | A changed model checksum and changed sealed references were refused. A legacy lock was checked before its first successful evaluation. Two runs using the same locked dataset and protocol shared a comparison ID. Results survived restart. No result was passed to the training engine. |
 
 Supported scope is the UFD CPU PNG classifier and its matching locked split, with verified test references and covered classes. The inference process accepts a fixed numeric model and sanitized RGB vectors only. Downloaded models and third-party runtimes are outside this boundary. Native browser interaction has not been verified. The demo is a workflow check and is not a performance claim for MycoMap.
+
+## Benchmark Engine V1
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Versioned protocols and judge registry | Verified via HTTP | Deterministic CPU image classification is executable. Document recognition, code, text and reasoning, audio, structured data and other domains are unavailable. Human and model judges are registered as unavailable. |
+| Serial comparison batch on one locked dataset | Verified via HTTP and simulated DOM | Trained models with distinct seeds, rates, epoch counts and SHA-256 fingerprints. Both evaluated the same locked two-image synthetic test and scored 2/2. This validates execution and consistency rather than a ranking. Independently tested a different-protocol refusal, a corrupt holdout refusal and a corrupt stored result refusal. |
+| Measured performance and conditions | Verified | Recorded accuracy, per-class precision, recall and F1, confusion counts, sample counts, total inference, mean/P50/P95 latency, pass duration and sampled RSS. A CPU observation below timer resolution is unavailable. GPU, VRAM and abstention are unavailable for this adapter. Wilson bounds are estimates. Tests distinguish matched, different and undocumented timing conditions. |
+| History, plots, JSON and CSV | Verified | Batch records and reports survived restart. Simulated DOM selected two completed evaluations, rendered accuracy and latency bars and downloaded both aggregate exports. Native browser interaction remains unverified. |
+
+Consulting the same final test repeatedly can indirectly tune model choices. This can compromise independence despite keeping its answers and files isolated. Use a separate development set for iteration.

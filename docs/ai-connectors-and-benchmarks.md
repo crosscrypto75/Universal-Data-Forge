@@ -1,6 +1,6 @@
 # AI connectors and Benchmark Engine
 
-**Target design only.** The active [collection workflow](../README.md) runs without these components. Follow the [delivery sequence](roadmap.md). The first benchmark must run locally without a paid account, a hosted service or a model-based judge.
+**Target design for further adapters.** The active [CPU benchmark](../README.md#benchmark-comparison) covers deterministic image classification and local aggregate comparison. Follow the [delivery sequence](roadmap.md). The first benchmark must run locally without a paid account, a hosted service or a model-based judge.
 
 ## Separate acquisition, execution and scoring
 

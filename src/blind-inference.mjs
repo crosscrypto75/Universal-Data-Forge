@@ -57,11 +57,17 @@ async function childMain(kernelCode) {
   for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity, terminal: false })) {
     if (line.length > 1024 ** 2) throw Error('Oversized inference packet');
     context.packet = line;
+    const cpuStart = process.cpuUsage();
     const start = process.hrtime.bigint();
     const result = JSON.parse(execute.runInContext(context, { timeout: 1500 }));
     const elapsedNs = Number(process.hrtime.bigint() - start);
     delete context.packet;
-    if (result.type === 'prediction') result.elapsedNs = elapsedNs;
+    if (result.type === 'prediction') {
+      const cpu = process.cpuUsage(cpuStart);
+      result.elapsedNs = elapsedNs;
+      result.cpuMicros = cpu.user + cpu.system;
+      result.rssBytes = process.memoryUsage.rss();
+    }
     process.stdout.write(JSON.stringify(result) + '\n');
   }
 }
@@ -100,16 +106,24 @@ export async function inferBlind({ weights, outputs, inputs, signal, onProgress 
     const ready = await exchange({ type: 'model', weights, outputs });
     if (ready.type !== 'ready') throw Error('Restricted inference initialization failed');
     const predictions = new Map();
+    let cpuMicros = 0;
+    let sampledRssBytes = 0;
     for await (const sample of inputs) {
       const result = await exchange({ type: 'sample', id: sample.id, pixels: sample.pixels });
       if (result.type !== 'prediction' || result.id !== sample.id || predictions.has(sample.id))
         throw Error('Prediction did not match its neutral input identifier');
+      if (!Number.isSafeInteger(result.cpuMicros) || result.cpuMicros < 0 ||
+          !Number.isSafeInteger(result.rssBytes) || result.rssBytes <= 0)
+        throw Error('Invalid inference resource observation');
+      cpuMicros += result.cpuMicros;
+      sampledRssBytes = Math.max(sampledRssBytes, result.rssBytes);
       predictions.set(sample.id, { index: result.index, elapsedNs: result.elapsedNs });
       onProgress?.(predictions.size);
     }
     child.stdin.end();
     if (await exit !== 0 || signal?.aborted) throw Error('Restricted inference did not complete');
-    return predictions;
+    return { predictions, resources: { inferenceCpuMs: cpuMicros ? cpuMicros / 1000 : null, cpuResolutionLimited: cpuMicros === 0,
+      sampledPeakRssBytes: sampledRssBytes } };
   } finally {
     signal?.removeEventListener('abort', terminate);
     clearTimeout(timer);

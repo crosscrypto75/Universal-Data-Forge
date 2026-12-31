@@ -70,6 +70,7 @@ export function trainingService(dataDir, splits) {
   const root = join(dataDir, '.ufd-training');
   const engines = engineRegistry();
   let active;
+  let dispatches = 0;
   let closed = false;
   let stateWrites = Promise.resolve();
   const runPath = (id) => join(root, id);
@@ -179,6 +180,7 @@ export function trainingService(dataDir, splits) {
     const previous = resumeId ? await get(resumeId) : null;
     check(!closed && !active, 'Another local training run is active');
     active = ticket;
+    dispatches++;
     try {
       const adapter = engines.adapter(previous?.engine ?? input.engine);
       check(adapter && (previous?.device ?? input.device) === 'cpu', 'Choose an approved CPU training adapter');
@@ -263,6 +265,7 @@ export function trainingService(dataDir, splits) {
   }
 
   return {
+    activity: () => ({ active: Boolean(active), dispatches }),
     engines: engines.status, summary, list, get, start: (input) => launch(input),
     resume: (id) => launch({}, id), cancel, artifact,
     shutdown() { closed = true; active?.controller.abort(); },

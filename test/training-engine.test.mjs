@@ -224,6 +224,73 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   assert.deepEqual(await call('datasets/split/blind-index?folder=' + folder), blind);
   assert.equal(digest(await readFile(trainedFile)), complete.artifact.sha256);
 
+  const another = await call('training/runs', { ...baseInput,
+    config: { ...baseInput.config, epochs: 6, seed: 112, learningRate: 0.012 } }, 202);
+  const anotherModel = await until(another.id, (run) => run.status === 'complete');
+  assert.notEqual(anotherModel.artifact.sha256, complete.artifact.sha256);
+  const registry = await call('benchmarks/registry');
+  assert.deepEqual(registry.protocols.filter((item) => item.available).map((item) => item.id), ['image-classification/v1']);
+  assert.deepEqual(registry.judges.filter((item) => item.available).map((item) => item.id), ['deterministic']);
+  const batchSpec = {
+    folder, protocolId: 'image-classification/v1', acknowledgeFinalTest: true,
+    models: [{ modelId: created.id, modelSha256: complete.artifact.sha256 },
+      { modelId: another.id, modelSha256: anotherModel.artifact.sha256 }],
+  };
+  await call('benchmarks/runs', { ...batchSpec, protocolId: 'document-recognition/v1' }, 400);
+  await call('benchmarks/runs', { ...batchSpec, acknowledgeFinalTest: false }, 400);
+  await call('benchmarks/runs', { ...batchSpec, folder: 'Other' }, 400);
+  const batch = await call('benchmarks/runs', batchSpec, 202);
+  async function finishedBenchmark(id) {
+    for (let i = 0; i < 400; i++) {
+      const run = (await call('benchmarks/runs')).find((item) => item.id === id);
+      if (run && run.status !== 'running') return run;
+      await wait(10);
+    }
+    assert.fail('Benchmark timed out');
+  }
+  const finished = await finishedBenchmark(batch.id);
+  assert.equal(finished.status, 'complete', JSON.stringify(finished));
+  const report = await call('benchmarks/compare', { ids: finished.evaluations });
+  assert.equal(report.dataset.count, 2);
+  assert.equal(report.comparability.quality, 'matched');
+  assert.equal(report.comparability.timing, 'matched-recorded-conditions');
+  assert.deepEqual(report.results.map((row) => row.model.config.epochs), [24, 6]);
+  assert.ok(report.results.every((row) => row.summary.samples.value === 2 &&
+    (row.summary.inferenceCpuMs.value > 0 || row.summary.inferenceCpuMs.reason === 'below-timer-resolution') &&
+    row.summary.sampledPeakRssBytes.value > 0 &&
+    row.summary.gpuTimeMs.state === 'unavailable' && row.summary.accuracyLower95.state === 'estimated'));
+  const jsonExport = await call('benchmarks/export', { ids: finished.evaluations, format: 'json' });
+  assert.deepEqual(jsonExport, report);
+  assert.ok(!JSON.stringify(jsonExport).includes('withheld'));
+  assert.ok(!JSON.stringify(jsonExport).includes(folder));
+  const csv = await fetch(base + '/api/benchmarks/export', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ ids: finished.evaluations, format: 'csv' }),
+  });
+  assert.equal(csv.status, 200);
+  assert.ok(csv.headers.get('content-type').startsWith('text/csv'));
+  assert.match(await csv.text(), /"confusion"/);
+
+  const damaged = sample.find((item) => item.partition === 'test');
+  const damagedPath = join(dir, '.ufd-objects', damaged.digest);
+  await writeFile(damagedPath, 'changed test bytes');
+  const failedBatch = await finishedBenchmark((await call('benchmarks/runs', batchSpec, 202)).id);
+  assert.equal(failedBatch.status, 'failed');
+  assert.equal(failedBatch.completed, 0);
+  await call('benchmarks/compare', { ids: [failedBatch.evaluations[0], finished.evaluations[1]] }, 400);
+  await writeFile(damagedPath, damaged.content);
+
+  await close();
+  await open();
+  assert.deepEqual((await call('benchmarks/runs')).find((item) => item.id === batch.id), finished);
+  assert.deepEqual(await call('benchmarks/compare', { ids: finished.evaluations }), report);
+  const resultPath = join(dir, '.ufd-evaluation', finished.evaluations[0] + '.json');
+  const saved = JSON.parse(await readFile(resultPath, 'utf8'));
+  saved.metrics.accuracy = 0;
+  await writeFile(resultPath, JSON.stringify(saved));
+  const rejectedComparison = await call('benchmarks/compare', { ids: finished.evaluations }, 400);
+  assert.match(rejectedComparison.error, /result fingerprint/);
+
   await close();
   const state = JSON.parse(await readFile(statePath, 'utf8'));
   const plan = state.splits['folder:classification'];

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { availableParallelism, cpus, freemem, release, totalmem } from 'node:os';
+import { performance } from 'node:perf_hooks';
 import { check, sha } from './dataset-library.mjs';
 import { referenceVault } from './blind-vault.mjs';
 import { inferBlind, protocol } from './blind-inference.mjs';
@@ -16,10 +18,21 @@ async function directory(dir) {
   check(info.isDirectory() && !info.isSymbolicLink(), 'Invalid evaluation storage');
 }
 
+export const evaluationDigest = ({ resultSha256, ...record }) => sha(JSON.stringify(record));
+
+function conditions() {
+  return {
+    cpu: cpus()[0]?.model ?? null, threads: availableParallelism(),
+    platform: process.platform, osRelease: release(), arch: process.arch, node: process.versions.node,
+    ramBytes: totalmem(), freeRamBytesAtStart: freemem(), device: 'cpu', concurrency: 1,
+  };
+}
+
 export function blindEvaluation(dataDir, library, training) {
   const root = join(dataDir, '.ufd-evaluation');
   const vault = referenceVault(library);
   let active;
+  let owner;
   let closed = false;
 
   async function save(run) {
@@ -77,60 +90,87 @@ export function blindEvaluation(dataDir, library, training) {
   async function execute(ticket, model, session) {
     const { run, controller } = ticket;
     const outcome = {};
+    const started = performance.now();
     try {
-      const predictions = await inferBlind({
+      const observed = await inferBlind({
         weights: model.weights, outputs: model.classes.length, inputs: session.inputs(),
         signal: controller.signal, onProgress: (completed) => { run.completed = completed; },
       });
-      outcome.metrics = session.finish(predictions);
+      outcome.metrics = session.finish(observed.predictions);
+      outcome.measurements = {
+        ...observed.resources, evaluationWallMs: performance.now() - started,
+        trainingActive: run.trainingAtStart.active || training.activity().active ||
+          training.activity().dispatches !== run.trainingAtStart.dispatches,
+      };
       outcome.status = 'complete';
     } catch (error) {
       outcome.status = controller.signal.aborted ? 'interrupted' : 'failed';
       outcome.error = error.code ? 'Evaluation storage or process error (' + error.code + ')' : error.message;
-    } finally {
-      const final = { ...run, ...outcome, finishedAt: new Date().toISOString() };
-      try { await save(final); } finally { if (active === ticket) active = undefined; }
     }
+    const final = { ...run, ...outcome, finishedAt: new Date().toISOString() };
+    if (final.status === 'complete') final.resultSha256 = evaluationDigest(final);
+    try { await save(final); } finally { if (active === ticket) active = undefined; }
+    return final;
   }
 
-  async function start(input) {
-    check(!closed && !active, 'Another blind evaluation is active');
+  async function prepare(input) {
+    check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
+      'Confirm the model fingerprint');
+    const trained = await training.get(input.modelId);
+    check(trained.status === 'complete' && trained.engine === protocol.engine &&
+      trained.engineVersion === protocol.engineVersion && trained.artifact?.sha256 === input.modelSha256,
+    'Choose a completed, compatible model and confirm its fingerprint');
+    const artifact = await training.artifact(trained.id, 'model');
+    const model = JSON.parse(artifact.bytes);
+    check(model.schemaVersion === 1 && model.engine === protocol.engine &&
+      model.engineVersion === protocol.engineVersion && model.feature === protocol.feature &&
+      model.splitId === trained.splitId && model.datasetVersion === trained.datasetVersion &&
+      Array.isArray(model.classes) && model.classes.length >= 2 && model.classes.length <= 32 &&
+      model.classes.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 160) &&
+      new Set(model.classes).size === model.classes.length &&
+      JSON.stringify(model.classes) === JSON.stringify(trained.classes) &&
+      Array.isArray(model.weights) && model.weights.length === model.classes.length * 433 &&
+      model.weights.every((weight) => Number.isFinite(weight) && Math.abs(weight) <= 1e6),
+    'The stored artifact does not match the approved CPU model format or training lineage');
+    const session = await vault.authorize(input.folder, model);
+    const identity = { ...protocol, splitId: session.splitId, datasetVersion: session.datasetVersion,
+      referenceSha256: session.referenceSha256, classes: model.classes };
+    return { trained, model, session, identity, comparisonId: sha(JSON.stringify(identity)) };
+  }
+
+  async function inspect(input) {
+    const { comparisonId } = await prepare(input);
+    return { comparisonId };
+  }
+
+  function claim() {
+    check(!closed && !active && !owner, 'Another blind evaluation is active');
+    const token = Symbol();
+    owner = token;
+    return { token, release() { if (owner === token) owner = undefined; } };
+  }
+
+  async function wait(id) {
+    return active?.run?.id === id ? active.task : get(id);
+  }
+
+  async function start(input, token) {
+    check(!closed && !active && (!owner || owner === token), 'Another blind evaluation is active');
     const ticket = { controller: new AbortController() };
     active = ticket;
     try {
-      check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
-        'Confirm the model fingerprint');
-      const trained = await training.get(input.modelId);
-      check(trained.status === 'complete' && trained.engine === protocol.engine &&
-        trained.engineVersion === protocol.engineVersion && trained.artifact?.sha256 === input.modelSha256,
-      'Choose a completed, compatible model and confirm its fingerprint');
-      const artifact = await training.artifact(trained.id, 'model');
-      const model = JSON.parse(artifact.bytes);
-      check(model.schemaVersion === 1 && model.engine === protocol.engine &&
-        model.engineVersion === protocol.engineVersion && model.feature === protocol.feature &&
-        model.splitId === trained.splitId && model.datasetVersion === trained.datasetVersion &&
-        Array.isArray(model.classes) && model.classes.length >= 2 && model.classes.length <= 32 &&
-        model.classes.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 160) &&
-        new Set(model.classes).size === model.classes.length &&
-        JSON.stringify(model.classes) === JSON.stringify(trained.classes) &&
-        Array.isArray(model.weights) && model.weights.length === model.classes.length * 433 &&
-        model.weights.every((weight) => Number.isFinite(weight) && Math.abs(weight) <= 1e6),
-      'The stored artifact does not match the approved CPU model format or training lineage');
-      const session = await vault.authorize(input.folder, model);
-      const identity = { ...protocol, splitId: session.splitId, datasetVersion: session.datasetVersion,
-        referenceSha256: session.referenceSha256, classes: model.classes };
+      const { trained, model, session, identity, comparisonId } = await prepare(input);
       const run = {
         schemaVersion: 1, id: randomUUID(), status: 'running', startedAt: new Date().toISOString(),
-        folder: session.folder, protocol: identity, comparisonId: sha(JSON.stringify(identity)),
-        model: { id: trained.id, sha256: trained.artifact.sha256 },
+        folder: session.folder, protocol: identity, comparisonId,
+        model: { id: trained.id, sha256: trained.artifact.sha256, config: trained.config },
+        hardware: conditions(), trainingAtStart: training.activity(),
         total: session.count, completed: 0, runtime: { node: process.versions.node, arch: process.arch },
       };
       ticket.run = run;
       await save(run);
-      void execute(ticket, model, session).catch((error) => {
-        run.status = 'failed';
-        run.error = 'Could not persist evaluation history: ' + (error.code ?? 'storage error');
-      });
+      ticket.task = execute(ticket, model, session).catch((error) => ({ ...run, status: 'failed',
+        error: 'Could not persist evaluation history: ' + (error.code ?? 'storage error') }));
       return structuredClone(run);
     } catch (error) {
       if (active === ticket) active = undefined;
@@ -138,5 +178,5 @@ export function blindEvaluation(dataDir, library, training) {
     }
   }
 
-  return { get, list, start, models, shutdown() { closed = true; active?.controller.abort(); } };
+  return { get, list, start, models, inspect, claim, wait, shutdown() { closed = true; active?.controller.abort(); } };
 }

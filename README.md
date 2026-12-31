@@ -2,7 +2,7 @@
 
 Development branch — technical checkpoints only. No stable release.
 
-UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Local CPU training and final evaluation are available for the first PNG classifier. Additional AI connections and general benchmarking are planned.
+UFD is an open-source, local-first studio for specialized AI. The V1 goal covers collection, organization, annotation, preparation, training through external engines and independent evaluation. MycoMap is the first use case. The studio will also let users design independent benchmarks for local and proprietary models without a required paid API. Local CPU training and final evaluation are available for the first PNG classifier. The Comparison view runs and compares deterministic benchmarks for this classifier. Additional AI connections and benchmark domains are planned.
 
 See the [target architecture](docs/architecture.md), [AI connectors and Benchmark Engine](docs/ai-connectors-and-benchmarks.md), [delivery roadmap](docs/roadmap.md) and [repository instructions](AGENTS.md).
 
@@ -69,3 +69,7 @@ In Datasets, assign verified classes to PNG images and lock a split with trainin
 ## Blind evaluation
 
 Open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.
+
+## Benchmark comparison
+
+In Comparison, choose the image-classification protocol, a locked dataset and at least two trained CPU models with different artifact hashes. Benchmarks run candidates serially through Blind Evaluation. Use the history to select equivalent results, inspect accuracy, class metrics, confusion, latency and observed resources, and export aggregate JSON or CSV. Repeated consultation of the final test can indirectly influence model selection. Use a separate development set for tuning.
