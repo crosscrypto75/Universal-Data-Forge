@@ -1,3 +1,4 @@
+import { mediaAdapter } from './media.mjs';
 import { descriptors } from '../collection/types.mjs';
 import { GBIF_TAXA } from './gbif.mjs';
 import { binomial, resolveQuery } from './taxonomy.mjs';
@@ -41,7 +42,7 @@ async function searchGbif(client, query, options, chosenKey) {
   return collect(name, key, kingdom);
 }
 
-export function registryFor(gbif, local) {
+export function registryFor(gbif, local, fetchImpl) {
   return new Map([
     [
       'Local',
@@ -63,6 +64,7 @@ export function registryFor(gbif, local) {
       },
     ],
     ['iNaturalist', null],
-    ['Wikimedia Commons', null],
+    ['Wikimedia Commons', mediaAdapter('Wikimedia Commons', fetchImpl)],
+    ['Openverse', mediaAdapter('Openverse', fetchImpl)],
   ]);
 }

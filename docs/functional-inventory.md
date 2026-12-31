@@ -37,3 +37,9 @@ Later batches can add sources independently. Candidate families are iNaturalist 
 | Stop local import after current item | Implemented, unverified | Separate from tested GBIF stop. Session progress is transient. Committed files survive restart |
 | GBIF after integration | Functional and tested | Live query for bolet returned 12 choices. Bolet de Satan resolved to Rubroboletus satanas and two CC BY results. JPEG preview returned 2,269,982 bytes |
 | Other remote sources and AI operations | Not implemented | Deferred. Storage of model files is independent of model registration and execution |
+
+## Remote image delivery
+
+Wikimedia Commons and Openverse now support image queries, source toggles, connection checks, licensing, previews, selection, downloads and provenance. Local and GBIF keep their existing roles. Audio and video remain local imports only. The results below supersede the earlier remote source inventory.
+
+A simulated DOM against the live Node server searched both public services for lighthouse, selected a result, loaded the preview and verified the downloaded SHA-256 against the acquisition. Commons returned a CC BY-SA 4.0 image of 8,770,678 bytes. Openverse returned a CC BY 2.0 image of 163,216 bytes. Native visual review remains open. See test/media.test.mjs for provider errors, rights conflicts and disabled-source behavior.

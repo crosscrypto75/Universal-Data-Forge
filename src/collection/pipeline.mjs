@@ -4,7 +4,7 @@ import { classifyLicense } from '../connectors/gbif.mjs';
 export function createManifest(records = []) { return { schemaVersion: 1, createdAt: new Date().toISOString(), records: records.map(r => ({ ...r })) }; }
 export function sha256(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function acquisitionSnapshot(record) {
-  return Object.fromEntries(['license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'].filter(key => record[key] !== undefined).map(key => [key, record[key]]));
+  return Object.fromEntries(['source', 'title', 'provider', 'attribution', 'creatorUrl', 'license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'].filter(key => record[key] !== undefined).map(key => [key, record[key]]));
 }
 
 /** Eligible records are the only records passed to downloadRecord. */

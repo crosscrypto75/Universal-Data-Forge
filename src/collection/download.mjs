@@ -27,7 +27,7 @@ export function createSha256Deduper() {
 
 const defaultFs = { link, lstat, open, readFile, rename, stat, unlink, writeFile };
 const activeDestinations = new Set();
-const acquisitionFields = ['license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'];
+const acquisitionFields = ['source', 'title', 'provider', 'attribution', 'creatorUrl', 'license', 'creator', 'mediaUrl', 'sourceUrl', 'occurrenceId', 'datasetUrl', 'scientificName', 'taxonKey', 'identification'];
 const acquisitionSnapshot = record => Object.fromEntries(acquisitionFields.filter(key => record[key] !== undefined).map(key => [key, record[key]]));
 
 async function acquireDestinationLock(destination, fs) {

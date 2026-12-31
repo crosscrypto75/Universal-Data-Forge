@@ -153,7 +153,8 @@ const localUI =
       provider.disabled = busy || enabled.length <= 1;
       type.disabled = busy;
       $('source-unavailable').hidden = enabled.length > 0;
-      $('gbif-panel').hidden = provider.value !== 'GBIF';
+      $('remote-panel').hidden = !provider.value || provider.value === 'Local';
+      remoteSource($('remote-panel').hidden ? '' : provider.value);
       panel.hidden = provider.value !== 'Local';
       const key = type.value + '/' + provider.value;
       options(

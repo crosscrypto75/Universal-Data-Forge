@@ -85,9 +85,8 @@ if (query) {
     return data;
   }
   function sync(defaults = false) {
-    const active = model.sources.find((s) => s.name === 'GBIF').enabled;
     localUI.sync(model, defaults);
-    sourceEnabled = active;
+
     $('folders').replaceChildren(
       ...model.datasets.filter((d) => d.folder).map((d) => new Option(d.name, d.folder)),
     );
@@ -100,6 +99,7 @@ if (query) {
       folder.oninput();
       $('limit').value = s.limit;
       $('license').value = s.license;
+      remoteSource(activeSource);
     }
     update();
   }
@@ -207,8 +207,11 @@ if (query) {
       Array.from($('license').options, (o) => [o.value, o.textContent]),
     );
   }
+  function enabled(name) {
+    return model.sources.some((s) => s.name === name && s.enabled);
+  }
   function replay(entry) {
-    if (jobActive || searchBusy || localUI.busy || !sourceEnabled)
+    if (jobActive || searchBusy || localUI.busy || !enabled(entry.source))
       throw Error(
         t('Vérifiez la source et les tâches en cours.', 'Check source and active tasks.'),
       );
@@ -219,7 +222,7 @@ if (query) {
       folder.value = entry.folder;
       folder.oninput();
     }
-    localUI.choose('image', 'GBIF');
+    localUI.choose('image', entry.source);
     update();
     location.hash = 'home';
     searchButton.click();
@@ -244,7 +247,7 @@ if (query) {
           ' · ',
         ),
       );
-      button(block, t('Relancer', 'Run again'), () => replay(h), !sourceEnabled);
+      button(block, t('Relancer', 'Run again'), () => replay(h), !enabled(h.source));
       button(block, t('Retirer de l’historique', 'Remove from history'), () =>
         save({ action: 'forget', id: h.id }),
       );
@@ -359,7 +362,7 @@ if (query) {
     }
     if (!localMode && sourceEnabled) {
       const block = row(
-        t('Sélection actuelle GBIF', 'Current GBIF selection'),
+        t('Sélection actuelle · ', 'Current selection · ') + activeSource,
         selected.size + ' · ./data/' + folder.value + '/downloads/',
       );
       button(block, t('Modifier la sélection', 'Edit selection'), () => {
@@ -424,7 +427,12 @@ if (query) {
       for (const item of job.results)
         card.append(el('p', item.error || item.download?.path || item.photoId));
       if (job.status !== 'running')
-        button(card, t('Rechercher à nouveau', 'Review again'), () => replay(job), !sourceEnabled);
+        button(
+          card,
+          t('Rechercher à nouveau', 'Review again'),
+          () => replay(job),
+          !enabled(job.source),
+        );
     }
     if (localUI.busy || jobActive || list.some((j) => j.status === 'running'))
       timer = setTimeout(show, 1000);

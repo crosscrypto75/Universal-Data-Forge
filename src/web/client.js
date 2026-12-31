@@ -83,6 +83,39 @@ function setAmbient() {
   document.documentElement.style.setProperty('--ambient', value);
 }
 let sourceEnabled = !query;
+let activeSource = 'GBIF';
+function remoteSource(name) {
+  const changed = name !== activeSource;
+  activeSource = name;
+  sourceEnabled = !!name;
+  const bio = name === 'GBIF';
+  $('species-help').hidden = !bio;
+  query.placeholder = bio
+    ? t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms')
+    : t('Ex. phare, architecture, océan', 'Try lighthouse, architecture, ocean');
+  $('limit').max = name === 'Openverse' ? 20 : 50;
+  if (Number($('limit').value) > Number($('limit').max)) $('limit').value = $('limit').max;
+  if (changed) {
+    selected.clear();
+    records = [];
+    searchId = null;
+    taxonChoices = [];
+    rowsEl.replaceChildren();
+    countEl.textContent = '';
+    setAmbient();
+  }
+  if (!searchId && !taxonChoices.length && !jobActive && !searchBusy)
+    statusEl.textContent = bio
+      ? t(
+          'Saisissez un nom français, anglais ou scientifique, ou lancez l’exemple champignons.',
+          'Enter a French, English or scientific name, or try the mushroom sample.',
+        )
+      : t(
+          'Saisissez des mots-clés. Vérifiez la licence sur la page source.',
+          'Enter keywords. Check the license on the source page.',
+        );
+  update();
+}
 function update() {
   searchButton.disabled = jobActive || searchBusy;
   const chosen = [...selected];
@@ -97,6 +130,10 @@ function update() {
         : t('Tout sélectionner', 'Select all');
     for (const id of ['query', 'limit', 'license', 'folder', 'lang'])
       $(id).disabled = jobActive || searchBusy;
+    if ($('remote-panel') && !$('remote-panel').hidden) {
+      $('provider').disabled = jobActive || searchBusy || $('provider').options.length <= 1;
+      $('data-type').disabled = jobActive || searchBusy;
+    }
   }
   if (!sourceEnabled) {
     searchButton.disabled = true;
@@ -131,7 +168,7 @@ function render() {
           encodeURIComponent(r.photoId) +
           '?searchId=' +
           encodeURIComponent(searchId);
-        image.alt = t('Aperçu : ', 'Preview: ') + (r.scientificName ?? 'espèce fongique');
+        image.alt = t('Aperçu : ', 'Preview: ') + (r.title || r.scientificName || r.photoId);
         image.loading = 'lazy';
         image.width = 320;
         image.height = 180;
@@ -164,24 +201,30 @@ function render() {
       body.className = 'photo-body';
       const name = document.createElement('div');
       name.className = 'photo-name';
-      name.textContent = r.scientificName ?? 'Espèce non renseignée';
+      name.textContent = r.title || r.scientificName || r.photoId;
       const meta = document.createElement('div');
       meta.className = 'photo-meta';
       meta.textContent =
         (r.license || t('Licence en attente', 'License pending')) +
         ' · ' +
-        t('Identification non vérifiée', 'Unverified identification');
+        (r.type === 'image'
+          ? r.source
+          : t('Identification non vérifiée', 'Unverified identification'));
       body.append(name, meta);
       const author = document.createElement('div');
       author.className = 'photo-meta';
       author.textContent = r.creator ?? r.author ?? t('Auteur inconnu', 'Unknown author');
       body.append(author);
-      if (r.occurrenceId) {
+      if (r.occurrenceId || r.sourceUrl) {
         const link = document.createElement('a');
-        link.href = 'https://www.gbif.org/occurrence/' + encodeURIComponent(r.occurrenceId);
+        link.href = !r.occurrenceId
+          ? r.sourceUrl
+          : 'https://www.gbif.org/occurrence/' + encodeURIComponent(r.occurrenceId);
         link.target = '_blank';
         link.rel = 'noopener noreferrer';
-        link.textContent = t('Fiche GBIF', 'GBIF record');
+        link.textContent = r.occurrenceId
+          ? t('Fiche GBIF', 'GBIF record')
+          : t('Page source', 'Source page');
         body.append(link);
       }
       const label = document.createElement('label');
@@ -193,7 +236,7 @@ function render() {
       check.setAttribute(
         'aria-label',
         t('Sélectionner ', 'Select ') +
-          (r.scientificName ?? 'espèce non renseignée') +
+          (r.title || r.scientificName || r.photoId) +
           ' (' +
           (r.occurrenceId ?? r.photoId) +
           ') photo ' +
@@ -214,7 +257,7 @@ function render() {
     }),
   );
   countEl.textContent =
-    records.length + ' photo' + (records.length === 1 ? '' : 's') + ' GBIF · maximum 50';
+    records.length + ' photo' + (records.length === 1 ? '' : 's') + ' ' + activeSource;
   if (records.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty';
@@ -256,6 +299,11 @@ searchButton.onclick = () => runSearch();
 async function runSearch(taxonKey) {
   if (searchButton.disabled || jobActive || searchBusy) return;
   if ($('limit') && !$('limit').reportValidity()) return;
+  if (activeSource !== 'GBIF' && !query.value.trim()) {
+    statusEl.textContent = t('Saisissez des mots-clés.', 'Enter keywords.');
+    query.focus();
+    return;
+  }
   searchBusy = true;
   if (query) {
     taxonChoices = [];
@@ -267,7 +315,7 @@ async function runSearch(taxonKey) {
     setAmbient();
   }
   update();
-  statusEl.textContent = t('Recherche GBIF en cours…', 'Searching GBIF…');
+  statusEl.textContent = t('Recherche en cours · ', 'Searching · ') + activeSource;
   try {
     const r = await fetch('/api/search', {
         method: 'POST',
@@ -277,7 +325,7 @@ async function runSearch(taxonKey) {
           taxonKey,
           license: $('license')?.value,
           limit: Number($('limit')?.value ?? 50),
-          source: 'GBIF',
+          source: activeSource,
           type: 'image',
         }),
       }),
@@ -293,7 +341,16 @@ async function runSearch(taxonKey) {
     selected.clear();
     render();
     statusEl.textContent =
-      data.taxa.join(' · ') + ' — ' + t('Identification non vérifiée', 'Unverified identification');
+      activeSource !== 'GBIF'
+        ? activeSource +
+          ' · ' +
+          t('Vérifiez les droits sur la page source.', 'Check rights on the source page.') +
+          (data.warning
+            ? ' · ' + t('Résultats partiels', 'Partial results') + ' · ' + data.warning
+            : '')
+        : data.taxa.join(' · ') +
+          ' — ' +
+          t('Identification non vérifiée', 'Unverified identification');
   } catch (e) {
     statusEl.textContent =
       e.message === 'unknownTaxon'
@@ -427,7 +484,7 @@ if (query) {
       node.dataset.fr ??= node.textContent;
       node.textContent = t(node.dataset.fr, node.dataset.en);
     }
-    query.placeholder = t('Ex. Des photos de cèpes de Bordeaux', 'Try photos of porcini mushrooms');
+
     jobDetails.querySelector('summary').textContent = t(
       'Détails de téléchargement par photo',
       'Download details per photo',

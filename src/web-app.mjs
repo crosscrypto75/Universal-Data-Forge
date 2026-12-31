@@ -70,6 +70,7 @@ export function createUfdServer({
   const registry = registryFor(
       connector ?? new GbifOccurrenceConnector({ fetchImpl }),
       localConnector(dataDir),
+      fetchImpl,
     ),
     catalog = workspace(dataDir, registry, persistWorkspace),
     jobs = new Map(),
@@ -192,7 +193,11 @@ export function createUfdServer({
         await prior;
         try {
           if (!(await catalog.enabled(source))) throw new InputError('Source disabled');
-          const result = await searchSource(query, { limit, acceptLicense }, input.taxonKey);
+          const result = await searchSource(
+            query,
+            { limit, acceptLicense, license },
+            input.taxonKey,
+          );
           if (result.choices) return json(res, 200, { choices: result.choices });
           const { taxa } = result;
           const records = result.records.filter((r) => acceptLicense(r.license)).slice(0, limit),
@@ -223,7 +228,9 @@ export function createUfdServer({
               .filter((r) => acceptLicense(r.license))
               .slice(0, limit)
               .map((r) => ({ ...r, eligibility: classifyLicense(r.license) })),
-            maximum: MAX,
+            source,
+            warning: result.warning,
+            maximum: source === 'Openverse' ? 20 : MAX,
             taxa,
           });
         } finally {
@@ -254,7 +261,11 @@ export function createUfdServer({
             if (request.redirected)
               throw new Error('preview source redirected; refusing unverifiable attribution');
             const assessment = provider.getMediaLicenseAssessment?.(currentUrl);
-            if (assessment?.eligibility !== 'eligible')
+            if (
+              assessment?.eligibility !== 'eligible' ||
+              assessment.license !== record.license ||
+              latestRightsByUrl.get(record.mediaUrl) !== record.license
+            )
               throw new Error('preview rights are unknown or pending');
           },
         );

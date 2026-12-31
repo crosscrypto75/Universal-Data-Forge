@@ -102,7 +102,7 @@ test('projects, dataset membership, settings and history survive a server restar
 test('connector availability and dataset paths are enforced by the server', () =>
   withStore(async (session) => {
     await session(async (api) => {
-      await api('workspace', { action: 'source', name: 'Wikimedia Commons', enabled: true }, 400);
+      await api('workspace', { action: 'source', name: 'iNaturalist', enabled: true }, 400);
       await api('workspace', { action: 'dataset', folder: '../outside', name: 'Outside' }, 400);
       await api('manifest?folder=..', undefined, 400);
       await api(

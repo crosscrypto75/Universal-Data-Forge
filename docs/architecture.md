@@ -40,3 +40,7 @@ Track local references, imports and optional Hugging Face acquisitions by revisi
 Record model and dataset versions, protocol, accuracy overall and per category, precision, recall, F1, confusion matrix, critical errors, latency, resource use, confidence calibration and abstentions. Compare like-for-like runs and flag regressions. Export a versioned, engine-neutral model description with domain, skills, measured performance and protocol, hardware, format, inference engine, limitations, license and version. Exclude secrets, private paths, raw examples and keys. External consumers require no integration into UFD.
 
 Start with local disk roots. Add configurable volume mappings, private self-hosting and Docker later. Require authentication, access isolation and explicit transfer consent before any remote exposure. Club UFD stays optional and disabled. No implicit uploads.
+
+## Remote image providers
+
+The shared HTTP connector in src/connectors/http.mjs applies the public IP policy, DNS pinning, timeouts, rate limits and provider cooldown. GBIF, Wikimedia Commons and Openverse use it. The two keyword providers in src/connectors/media.mjs normalize raster metadata and reconcile claims by media URL before filtering. The registry associates a reviewed search with its provider. Source changes clear selection, and replay selects the original provider. The existing collection pipeline verifies downloaded image signatures and keeps attribution snapshots. A probe never replaces the reviewed claims.
