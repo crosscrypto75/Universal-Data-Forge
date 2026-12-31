@@ -113,6 +113,8 @@ export function workspace(dir, registry, persist = true) {
       sources: [...registry].map(([name, adapter]) => ({
         name,
         available: !!adapter,
+        types: adapter?.types ?? [],
+        operations: adapter?.operations ?? [],
         enabled: !!adapter && !current.disabled.includes(name),
       })),
     };

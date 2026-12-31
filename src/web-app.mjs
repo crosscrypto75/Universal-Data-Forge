@@ -1,3 +1,5 @@
+import { localConnector } from './connectors/local.mjs';
+import { descriptors } from './collection/types.mjs';
 import { registryFor } from './connectors/registry.mjs';
 import { datasetRoot, workspace, manifest, InputError } from './workspace.mjs';
 import { createServer } from 'node:http';
@@ -60,12 +62,23 @@ export function createUfdServer({
   recover = recoverCompletedDownload,
 } = {}) {
   dataDir ??= resolve(process.cwd(), 'data');
-  const registry = registryFor(connector ?? new GbifOccurrenceConnector({ fetchImpl })),
+  const registry = registryFor(
+      connector ?? new GbifOccurrenceConnector({ fetchImpl }),
+      localConnector(dataDir),
+    ),
     catalog = workspace(dataDir, registry, persistWorkspace),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
   let jobQueue = Promise.resolve();
+  function commitImport(save) {
+    const pending = jobQueue.then(async () => {
+      if (!(await catalog.enabled('Local'))) throw new InputError('Local source disabled');
+      return save();
+    });
+    jobQueue = pending.catch(() => {});
+    return pending;
+  }
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, 'http://127.0.0.1');
@@ -80,6 +93,27 @@ export function createUfdServer({
         req.headers.origin !== 'http://' + req.headers.host
       )
         return json(res, 403, { error: 'Invalid origin' });
+      if (url.pathname.startsWith('/api/local/')) {
+        if (!(await catalog.enabled('Local')))
+          return json(res, 403, { error: 'Local source disabled' });
+        const local = registry.get('Local').client;
+        if (req.method === 'POST' && url.pathname === '/api/local/import') {
+          if (req.headers['content-type'] !== 'application/octet-stream')
+            return json(res, 415, { error: 'Expected binary upload' });
+          return json(res, 201, await local.ingest(req, url.searchParams, commitImport));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/local/download') {
+          return await local.download(url.searchParams, res);
+        }
+        if (
+          req.method === 'POST' &&
+          url.pathname === '/api/local/search' &&
+          req.headers['content-type'] === 'application/json'
+        ) {
+          return json(res, 200, await local.search(await body(req)));
+        }
+        return json(res, 404, { error: 'Unknown local operation' });
+      }
       if (
         req.method === 'POST' &&
         !/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? '')
@@ -87,7 +121,7 @@ export function createUfdServer({
         return json(res, 415, { error: 'Expected JSON' });
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
-        return json(res, 200, await catalog.snapshot());
+        return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
       }
       if (req.method === 'POST' && url.pathname === '/api/connectors/check') {
         const { source } = await body(req);
@@ -138,6 +172,8 @@ export function createUfdServer({
           query.length > 250 ||
           !['all', 'eligible', 'cc0', 'by', 'by-sa'].includes(license) ||
           !(await catalog.enabled(source)) ||
+          !registry.get(source)?.search ||
+          !registry.get(source).types.includes(type) ||
           type !== 'image'
         )
           return json(res, 400, { error: 'Invalid search options' });
@@ -462,6 +498,10 @@ export function createUfdServer({
       }
       json(res, 404, { error: 'not found' });
     } catch (e) {
+      if (res.headersSent || res.destroyed) {
+        res.destroy();
+        return;
+      }
       json(
         res,
         e instanceof SyntaxError || e instanceof InputError || e.message === 'unknownTaxon'

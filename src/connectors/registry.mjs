@@ -1,3 +1,4 @@
+import { descriptors } from '../collection/types.mjs';
 import { GBIF_TAXA } from './gbif.mjs';
 import { binomial, resolveQuery } from './taxonomy.mjs';
 
@@ -40,9 +41,27 @@ async function searchGbif(client, query, options, chosenKey) {
   return collect(name, key, kingdom);
 }
 
-export function registryFor(gbif) {
+export function registryFor(gbif, local) {
   return new Map([
-    ['GBIF', { client: gbif, search: (...args) => searchGbif(gbif, ...args) }],
+    [
+      'Local',
+      local
+        ? {
+            client: local,
+            types: descriptors.map((d) => d.id),
+            operations: ['import', 'search', 'download'],
+          }
+        : null,
+    ],
+    [
+      'GBIF',
+      {
+        types: ['image'],
+        operations: ['search', 'preview', 'download'],
+        client: gbif,
+        search: (...args) => searchGbif(gbif, ...args),
+      },
+    ],
     ['iNaturalist', null],
     ['Wikimedia Commons', null],
   ]);
