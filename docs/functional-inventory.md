@@ -91,3 +91,14 @@ Verified through the running server with a private text import and a realistic d
 | Final test lock and local train/validation manifests | Verified | HTTP and simulated DOM tests reject stale and duplicate lock requests. Training export excludes the final test. The blind index survived restart and exposes only opaque IDs. The server holds verified human references in a private map. No model inputs are materialized and no evaluation has run. |
 
 The split planner supports up to 1,000 acquired files per version. Private-use material requires explicit local-use confirmation. Pending rights, rejected annotations and model weights are excluded. Automatic similarity checks are bounded to UTF-8 text/code up to 64 KiB and supported non-interlaced 8-bit PNGs up to 2 MiB and 1,048,576 pixels. Review other formats and visually close variants manually and assign shared groups before locking. Native browser and isolated evaluation execution remain unverified or unavailable, respectively.
+
+## Training Engine V1
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Engine and resource discovery | Verified via running API | Reports CPU, available threads and system RAM, Windows GPU names when available, and package versions from the detected Python. PyTorch, Transformers and PEFT are reported as installed, absent or unverified. They have no runnable UFD training adapter in V1. |
+| CPU image training and validation | Verified via HTTP and simulated DOM | Trained a linear softmax classifier from scratch on four synthetic PNGs across two classes. A 12-epoch UI run calculated validation loss 0.056069 and accuracy 2/2 on two synthetic images. Final weights were downloadable as JSON with SHA-256 cde8552b8c8ef64e0d75086530d8a92522ed3a4e3ac0beb74f7188b62d11630c. The fixture is a workflow check, not a measurement of suitability for MycoMap. |
+| Progress, cancellation, checkpoints and restart | Verified via HTTP | Cancelled a real run after a completed epoch, restarted the server and resumed the existing checkpoint. The resumed artifact digest matched an uninterrupted run with the same settings. History and metrics survived restart. |
+| Final test isolation | Verified via HTTP | Corrupting held-out fixture files after locking did not affect training or validation. Test classes and file paths were absent from the engine selection and model artifact. No final evaluation ran. |
+
+The CPU adapter accepts non-interlaced 8-bit PNG images with verified, frozen class annotations in both training and validation. Images must be at least 12×12 pixels, at most 1,048,576 pixels and no more than 2 MiB each. It uses one local worker and bounded memory, epochs and estimated arithmetic work. No pretrained weights are downloaded. Native browser controls and compatibility with other training engines are not yet verified.

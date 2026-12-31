@@ -212,6 +212,41 @@ export function splitService(library) {
     }
     return { schemaVersion: 1, id: plan.id, version: plan.version, partition, seed: plan.seed, records };
   }
+  async function trainingSelection(folder) {
+    folder = await library.canonical(folder);
+    const plan = (await library.state()).splits[slot(folder)];
+    check(plan?.lockedAt, 'Lock the dataset split before selecting training data');
+    // The adapter receives only the class counts and leaf samples of these two partitions.
+    const eligible = [];
+    let excluded = 0;
+    for (const row of plan.rows) {
+      if (row.partition !== 'train' && row.partition !== 'validation') continue;
+      const category = row.annotation?.status === 'verified' && row.annotation.fields.class;
+      if (row.type !== 'image' || row.format !== 'png' || row.bytes > 2 * 1024 ** 2 || !category) {
+        excluded++;
+        continue;
+      }
+      eligible.push({ row, category });
+    }
+    const classes = new Map();
+    for (const { row, category } of eligible) {
+      if (!classes.has(category)) classes.set(category, { name: category, train: 0, validation: 0 });
+      classes.get(category)[row.partition]++;
+    }
+    return {
+      folder, splitId: plan.id, datasetVersion: plan.version, excluded,
+      classes: [...classes.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      async *samples(names, signal) {
+        const selected = new Set(names);
+        for (const { row, category } of eligible) {
+          if (signal?.aborted) return;
+          if (!selected.has(category)) continue;
+          const file = await library.verifySnapshot(row);
+          yield { file, id: row.id, category, partition: row.partition };
+        }
+      },
+    };
+  }
   async function blindIndex(folder) {
     folder = await library.canonical(folder);
     const state = await library.state();
@@ -222,5 +257,5 @@ export function splitService(library) {
       inputs: state.answerKeys[plan.id].map((entry) => ({ name: entry.blindId })),
     };
   }
-  return { get, prepare, lock, exportPartition, blindIndex };
+  return { get, prepare, lock, exportPartition, blindIndex, trainingSelection };
 }

@@ -457,7 +457,8 @@ if (query) {
       }
     }
   }
-  const views = { collection, connectors, preferences, datasets, models, history: historyView, projects };
+  const training = () => buildTrainingView({ panel, datasets: model.datasets, api, el, button, report });
+  const views = { collection, connectors, preferences, datasets, models, training, history: historyView, projects };
   function show() {
     clearTimeout(timer);
     const version = ++revision;

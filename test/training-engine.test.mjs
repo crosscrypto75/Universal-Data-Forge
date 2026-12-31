@@ -1,0 +1,158 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+import { crc32, deflateSync } from 'node:zlib';
+import { createUfdServer } from '../src/web-app.mjs';
+
+const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
+
+function samplePng(category, example) {
+  const width = 24;
+  const height = 24;
+  function chunk(type, bytes) {
+    const payload = Buffer.concat([Buffer.from(type), bytes]);
+    const length = Buffer.alloc(4);
+    const checksum = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    checksum.writeUInt32BE(crc32(payload));
+    return Buffer.concat([length, payload, checksum]);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width);
+  header.writeUInt32BE(height, 4);
+  header[8] = 8;
+  header[9] = 2;
+  const scan = Buffer.alloc(height * (1 + width * 3));
+  let noise = example + category * 100;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const start = y * (1 + width * 3) + 1 + x * 3;
+      noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
+      const variation = (noise >>> 24) % 81 - 40;
+      const base = category === 0 ? [58, 162, 52] : [167, 72, 46];
+      for (let c = 0; c < 3; c++) scan[start + c] = base[c] + variation;
+    }
+  }
+  return Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header),
+    chunk('IDAT', deflateSync(scan)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+test('local CPU classification trains, validates, cancels and resumes without reading held-out files', { timeout: 45_000 }, async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'ufd-training-'));
+  let server, base;
+  async function open() {
+    server = createUfdServer({ dataDir: dir });
+    await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+    base = 'http://127.0.0.1:' + server.address().port;
+  }
+  async function close() {
+    if (server) await new Promise((ok) => server.close(ok));
+    server = null;
+  }
+  async function call(path, payload, status = 200) {
+    const response = await fetch(base + '/api/' + path, payload === undefined ? {} : {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+    });
+    const body = await response.json();
+    assert.equal(response.status, status, JSON.stringify(body));
+    return body;
+  }
+  async function until(id, predicate) {
+    for (let i = 0; i < 900; i++) {
+      const run = await call('training/runs/' + id);
+      if (predicate(run)) return run;
+      if (['failed', 'complete', 'cancelled'].includes(run.status)) throw new Error(JSON.stringify(run));
+      await wait(5);
+    }
+    assert.fail('Training timed out');
+  }
+  await open();
+  t.after(close);
+  const folder = 'Classification';
+  const categories = ['foliage', 'soil'];
+  const sample = [];
+  for (const [categoryIndex, category] of categories.entries()) {
+    for (let i = 0; i < 4; i++) {
+      const content = samplePng(categoryIndex, i + 1);
+      const name = category + '-' + i + '.png';
+      const partition = i < 2 ? 'train' : i === 2 ? 'validation' : 'test';
+      const query = new URLSearchParams({ folder, name, type: 'image' });
+      const response = await fetch(base + '/api/local/import?' + query, {
+        method: 'POST', body: content,
+        headers: { 'content-type': 'application/octet-stream', 'x-ufd-rights': 'private-use' },
+      });
+      assert.equal(response.status, 201, await response.text());
+      sample.push({ name, partition, category, digest: digest(content) });
+    }
+  }
+  const { records } = await call('datasets/files?folder=' + folder);
+  const assignments = {};
+  for (const { name, partition, category } of sample) {
+    const row = records.find((item) => item.title === name);
+    await call('datasets/annotation', {
+      folder, id: row.id, version: 0, author: 'Fixture reviewer', status: 'verified',
+      fields: { class: partition === 'test' ? 'withheld-' + category : category }, labels: [],
+    });
+    assignments[row.id] = partition;
+  }
+  const draft = await call('datasets/split', {
+    folder, mode: 'manual', privateUse: true, ratios: { train: 50, validation: 25, test: 25 }, assignments,
+  });
+  const baseInput = { folder, splitId: draft.id, engine: 'ufd-cpu-png', device: 'cpu', classes: categories,
+    config: { epochs: 24, batchSize: 2, learningRate: 0.025, seed: 77 } };
+  await call('training/runs', baseInput, 400);
+  await call('datasets/split/lock', { folder, id: draft.id, reviewed: true });
+  const blind = await call('datasets/split/blind-index?folder=' + folder);
+  for (const file of sample.filter((item) => item.partition === 'test'))
+    await writeFile(join(dir, '.ufd-objects', file.digest), 'The held-out partition must never be read.');
+  const selection = await call('training/selection?folder=' + folder);
+  assert.deepEqual(selection.classes, categories.map((name) => ({ name, train: 2, validation: 1 })));
+  assert.ok(!JSON.stringify(selection).includes('withheld-'));
+  const hardware = await call('training/engines');
+  assert.equal(hardware.engines.find((item) => item.id === 'ufd-cpu-png').runnable, true);
+  assert.ok(hardware.hardware.memory.totalBytes > 0);
+  await call('training/runs', { ...baseInput, engine: 'pytorch' }, 400);
+  await call('training/runs', { ...baseInput, device: 'gpu' }, 400);
+  const created = await call('training/runs', baseInput, 202);
+  await call('training/runs', baseInput, 400);
+  const before = await until(created.id, (run) => run.completedEpoch >= 1 && run.status !== 'complete');
+  await call('training/runs/' + created.id + '/cancel', {}, 202);
+  const stopped = await until(created.id, (run) => run.status === 'cancelled');
+  assert.ok(stopped.completedEpoch >= before.completedEpoch && stopped.completedEpoch < baseInput.config.epochs);
+  assert.equal(stopped.metrics.length, stopped.completedEpoch);
+  const checkpoint = await fetch(base + '/api/training/runs/' + created.id +
+    '/artifact?type=checkpoint&epoch=' + stopped.completedEpoch);
+  assert.equal(checkpoint.status, 200);
+  assert.equal(digest(Buffer.from(await checkpoint.arrayBuffer())), stopped.checkpoint.sha256);
+  await close();
+  await open();
+  assert.equal((await call('training/runs/' + created.id)).status, 'cancelled');
+  await call('training/runs/' + created.id + '/resume', {}, 202);
+  const complete = await until(created.id, (run) => run.status === 'complete');
+  assert.equal(complete.metrics.length, 24);
+  const last = complete.metrics.at(-1);
+  assert.equal(last.validation.count, 2);
+  assert.equal(last.validation.accuracy, 1);
+  assert.ok(last.training.loss < complete.metrics[0].training.loss);
+  assert.equal(complete.logs.filter((entry) => entry.message === 'resumed').length, 1);
+  const response = await fetch(base + '/api/training/runs/' + created.id + '/artifact?type=model');
+  assert.equal(response.status, 200);
+  const bytes = Buffer.from(await response.arrayBuffer());
+  assert.equal(digest(bytes), complete.artifact.sha256);
+  const weightFile = JSON.parse(bytes);
+  assert.equal(weightFile.weights.length, 866);
+  assert.ok(!bytes.toString().includes('withheld-'));
+  assert.ok(!bytes.toString().includes(dir));
+  await close();
+  await open();
+  assert.deepEqual((await call('training/runs'))[0].metrics, complete.metrics);
+  assert.equal(digest(await readFile(join(dir, '.ufd-training', created.id, 'model.json'))), complete.artifact.sha256);
+  assert.deepEqual(await call('datasets/split/blind-index?folder=' + folder), blind);
+  const fresh = await call('training/runs', baseInput, 202);
+  const freshComplete = await until(fresh.id, (run) => run.status === 'complete');
+  assert.equal(freshComplete.artifact.sha256, complete.artifact.sha256);
+});

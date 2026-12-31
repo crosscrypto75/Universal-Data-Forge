@@ -1,0 +1,221 @@
+
+async function buildTrainingView({ panel, datasets, api, el, button, report }) {
+  const section = el('section');
+  panel.append(section);
+  const resources = el('p');
+  const engines = el('div');
+  const form = el('form');
+  const jobs = el('section');
+  const note = el('p');
+  note.setAttribute('role', 'status');
+  section.append(resources, engines, note, form, jobs);
+
+  const control = (name, node) => {
+    const label = el('label', name + ' ');
+    label.append(node);
+    form.append(label);
+    return node;
+  };
+  const folder = control(t('Dataset verrouillé', 'Locked dataset'), el('select'));
+  folder.add(new Option(t('Sélectionner un dataset', 'Select a dataset'), ''));
+  for (const item of datasets) folder.add(new Option(item.name, ':' + item.folder));
+  const engine = control(t('Moteur', 'Engine'), el('select'));
+  const epochs = control(t('Époques', 'Epochs'), el('input'));
+  const batchSize = control(t('Taille du lot', 'Batch size'), el('input'));
+  const learningRate = control(t('Taux d’apprentissage', 'Learning rate'), el('input'));
+  const seed = control(t('Graine', 'Seed'), el('input'));
+  for (const [node, value, min, max, step] of [
+    [epochs, 12, 1, 30, 1], [batchSize, 8, 1, 64, 1],
+    [learningRate, 0.02, 0.0001, 0.2, 0.0001], [seed, 31, 0, 4294967295, 1],
+  ]) Object.assign(node, { type: 'number', value, min, max, step, required: true });
+  const classes = el('fieldset');
+  const selectionInfo = el('p');
+  const submit = el('button', t('Lancer l’entraînement CPU', 'Start CPU training'));
+  submit.type = 'submit';
+  form.append(classes, selectionInfo, submit);
+  const names = {
+    'ufd-cpu-png': t('UFD · classification PNG sur CPU', 'UFD · CPU PNG classification'),
+    pytorch: 'PyTorch', transformers: 'Transformers', peft: 'PEFT',
+  };
+  const phase = {
+    loading: t('Chargement des images', 'Loading images'),
+    training: t('Entraînement', 'Training'),
+    trainingMetrics: t('Mesure sur l’entraînement', 'Measuring training'),
+    validation: t('Validation', 'Validation'),
+  };
+  const status = {
+    preparing: t('Préparation', 'Preparing'), running: t('En cours', 'Running'),
+    cancelling: t('Annulation en cours', 'Cancelling'), cancelled: t('Annulé', 'Cancelled'),
+    interrupted: t('Interrompu', 'Interrupted'), failed: t('Échec', 'Failed'), complete: t('Terminé', 'Complete'),
+  };
+  const logs = {
+    started: t('Moteur démarré', 'Engine started'), resumed: t('Reprise du checkpoint', 'Resumed checkpoint'),
+    epoch: t('Époque enregistrée', 'Epoch saved'), complete: t('Modèle enregistré', 'Model saved'),
+    cancelRequested: t('Annulation demandée', 'Cancellation requested'), cancelled: status.cancelled,
+    interrupted: status.interrupted, failed: status.failed,
+  };
+  let selection, current = [], choosing = 0, busy = false, polling;
+  const checkboxes = new Map();
+  const isActive = (run) => ['preparing', 'running', 'cancelling'].includes(run.status);
+  const chosen = () => [...checkboxes].filter(([, box]) => box.checked).map(([name]) => name);
+  const formatBytes = (value) => (value / 1024 ** 3).toFixed(2) + ' GiB';
+  function update() {
+    submit.disabled = busy || current.some(isActive) || !selection || !engine.value ||
+      chosen().length < 2 || chosen().length > 32;
+    engine.disabled = busy || !engine.options.length;
+    const enabled = new Set(chosen());
+    const selected = selection?.classes.filter((item) => enabled.has(item.name)) ?? [];
+    selectionInfo.textContent = selection ? [
+      t('Partition verrouillée', 'Locked split') + ' ' + selection.splitId.slice(0, 12),
+      selected.reduce((sum, row) => sum + row.train, 0) + t(' images d’entraînement', ' training images'),
+      selected.reduce((sum, row) => sum + row.validation, 0) + t(' images de validation', ' validation images'),
+      selection.excluded + t(' entrées hors critères PNG et classe vérifiée', ' entries outside PNG and verified-class criteria'),
+    ].join(' · ') : '';
+  }
+  async function detect(refresh = false) {
+    const detected = await api('training/engines' + (refresh ? '?refresh=1' : ''));
+    if (!section.isConnected) return;
+    const { cpu, availableThreads, memory, gpu } = detected.hardware;
+    resources.textContent = [
+      cpu, availableThreads + t(' fils CPU disponibles', ' available CPU threads'),
+      formatBytes(memory.freeBytes) + ' / ' + formatBytes(memory.totalBytes) + t(' de RAM libre', ' RAM free'),
+      gpu.status === 'detected' ? (gpu.devices.join(', ') || t('Aucun GPU détecté', 'No GPU detected'))
+        : t('GPU non vérifié', 'GPU unverified'),
+    ].filter(Boolean).join(' · ');
+    engines.replaceChildren();
+    for (const item of detected.engines) {
+      const evidence = item.installed === null ? t('installation non vérifiée', 'installation unverified') :
+        item.installed ? (item.runnable ? t('disponible', 'available')
+          : t('détecté, adaptateur indisponible', 'detected, adapter unavailable'))
+          : t('non installé', 'not installed');
+      engines.append(el('p', [names[item.id] ?? item.id, item.version, evidence].filter(Boolean).join(' · ')));
+    }
+    const previous = engine.value;
+    engine.replaceChildren(...detected.engines.filter((item) => item.runnable)
+      .map((item) => new Option(names[item.id] ?? item.id, item.id)));
+    if (Array.from(engine.options).some((item) => item.value === previous)) engine.value = previous;
+    update();
+  }
+  button(section, t('Revérifier les moteurs', 'Refresh engine detection'), () => detect(true));
+  engine.onchange = update;
+  folder.onchange = async () => {
+    const request = ++choosing;
+    selection = null;
+    checkboxes.clear();
+    classes.replaceChildren();
+    update();
+    note.textContent = '';
+    if (!folder.value) return;
+    try {
+      const summary = await api('training/selection?' + new URLSearchParams({ folder: folder.value.slice(1) }));
+      if (request !== choosing || !section.isConnected) return;
+      selection = summary;
+      classes.append(el('legend', t('Sélection des classes', 'Select classes')));
+      if (!summary.classes.length)
+        classes.append(el('p', t('Aucune image PNG avec une classe vérifiée dans ces partitions.',
+          'These partitions contain no PNG with a verified class.')));
+      for (const item of summary.classes) {
+        const label = el('label', item.name + ' (' + item.train + ' / ' + item.validation + ') ');
+        const box = el('input');
+        box.type = 'checkbox';
+        box.disabled = !item.train || !item.validation;
+        box.checked = !box.disabled && chosen().length < 32;
+        box.onchange = update;
+        checkboxes.set(item.name, box);
+        label.prepend(box);
+        classes.append(label);
+      }
+      update();
+    } catch (error) {
+      if (request === choosing) note.textContent = error.message;
+    }
+  };
+
+  function linkFor(run, title, query) {
+    const link = el('a', title);
+    link.href = '/api/training/runs/' + encodeURIComponent(run.id) + '/artifact?' + new URLSearchParams(query);
+    return link;
+  }
+
+  async function refreshRuns() {
+    clearTimeout(polling);
+    current = await api('training/runs');
+    if (!section.isConnected) return;
+    const opened = new Set([...jobs.querySelectorAll('details[open]')].map((node) => node.dataset.run));
+    const articles = [];
+    for (const run of current) {
+      const article = el('article');
+      article.append(el('h3', run.folder + ' · ' + (status[run.status] ?? run.status)),
+        el('p', names[run.engine] + ' · ' + run.completedEpoch + '/' + run.config.epochs +
+          t(' époques · ', ' epochs · ') + run.counts.train + ' / ' + run.counts.validation +
+          t(' images · ', ' images · ') + run.classes.join(', ')));
+      if (run.error) article.append(el('p', run.error));
+      if (run.progress?.total) {
+        const meter = el('progress');
+        meter.max = run.progress.total;
+        meter.value = run.progress.completed;
+        meter.setAttribute('aria-label', phase[run.progress.phase] ?? run.progress.phase);
+        article.append(el('p', [phase[run.progress.phase], run.progress.epoch,
+          run.progress.completed + '/' + run.progress.total].filter(Boolean).join(' · ')), meter);
+      }
+      if (run.metrics.length) {
+        const details = el('div');
+        const list = el('ol');
+        for (const metric of run.metrics) {
+          const entry = el('li', t('Perte entraînement ', 'Training loss ') + metric.training.loss.toFixed(4) +
+            t(' · perte validation ', ' · validation loss ') + metric.validation.loss.toFixed(4) +
+            t(' · exactitude validation ', ' · validation accuracy ') + (metric.validation.accuracy * 100).toFixed(1) + '% ');
+          entry.append(linkFor(run, t('Checkpoint', 'Checkpoint'), { type: 'checkpoint', epoch: metric.epoch }));
+          list.append(entry);
+        }
+        details.append(list);
+        article.append(details);
+      }
+      if (run.logs.length) {
+        const history = el('details');
+        history.dataset.run = run.id;
+        history.open = opened.has(run.id);
+        history.append(el('summary', t('Journal', 'Log')));
+        for (const entry of run.logs) history.append(el('p', new Date(entry.date).toLocaleString() +
+          ' · ' + (logs[entry.message] ?? entry.message) + (entry.epoch == null ? '' : ' ' + entry.epoch)));
+        article.append(history);
+      }
+      if (run.artifact) article.append(linkFor(run, t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (isActive(run))
+        button(article, t('Annuler', 'Cancel'), async () => {
+          await api('training/runs/' + run.id + '/cancel', {});
+          await refreshRuns();
+        }, run.status === 'cancelling');
+      if (['cancelled', 'interrupted'].includes(run.status) && run.checkpoint)
+        button(article, t('Reprendre le checkpoint', 'Resume checkpoint'), async () => {
+          await api('training/runs/' + run.id + '/resume', {});
+          await refreshRuns();
+        }, current.some(isActive));
+      articles.push(article);
+    }
+    jobs.replaceChildren(el('h2', t('Exécutions locales', 'Local runs')), ...articles);
+    if (!articles.length) jobs.append(el('p', t('Aucun entraînement enregistré.', 'No runs recorded.')));
+    if (current.some(isActive) && section.isConnected)
+      polling = setTimeout(() => refreshRuns().catch(report), 750);
+    update();
+  }
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    busy = true;
+    note.textContent = '';
+    update();
+    try {
+      await api('training/runs', {
+        folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: 'cpu',
+        classes: chosen(),
+        config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
+          learningRate: Number(learningRate.value), seed: Number(seed.value) },
+      });
+      await refreshRuns();
+    } catch (error) { note.textContent = error.message; }
+    finally { busy = false; update(); }
+  };
+  update();
+  await Promise.all([detect(), refreshRuns()]);
+}

@@ -61,3 +61,7 @@ node demo/gbif-sample.mjs --download --limit 50
 ```
 
 The demo writes images and its manifest under `data/`, which is ignored by Git. It does not train models or require a paid API key.
+
+## Local image training
+
+In Datasets, assign verified classes to PNG images and lock a split with training and validation examples for each class. Open Training, choose the dataset and classes, set epochs, batch size, learning rate and seed, then start the CPU run. The page shows measured validation loss and accuracy, progress, logs, and downloadable checkpoints and model weights. A cancelled or interrupted run can resume its latest completed epoch. The final test partition stays sealed. See the [functional inventory](docs/functional-inventory.md) for the supported image and resource limits.

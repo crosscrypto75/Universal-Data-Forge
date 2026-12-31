@@ -1,5 +1,5 @@
 import { readFile } from 'node:fs/promises';
-import { inflateSync } from 'node:zlib';
+import { samplePng } from './png-sampling.mjs';
 
 const textLimit = 64 * 1024;
 const imageLimit = 2 * 1024 * 1024;
@@ -11,59 +11,14 @@ function shingles(text) {
     i + 2 < tokens.length ? [JSON.stringify(tokens.slice(i, i + 3))] : []));
 }
 
-// Decode 8-bit, non-interlaced grayscale and RGB PNGs within bounded dimensions.
 function pngFingerprint(bytes) {
-  if (bytes.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || bytes.length < 33) return null;
-  const width = bytes.readUInt32BE(16);
-  const height = bytes.readUInt32BE(20);
-  const channels = { 0: 1, 2: 3, 4: 2, 6: 4 }[bytes[25]];
-  if (!channels || bytes[24] !== 8 || bytes[28] !== 0 || width < 9 || height < 8 ||
-    width * height > 1024 ** 2 || bytes.toString('ascii', 12, 16) !== 'IHDR') return null;
-  const blocks = [];
-  for (let pos = 8; pos + 12 <= bytes.length;) {
-    const length = bytes.readUInt32BE(pos);
-    if (pos + 12 + length > bytes.length) return null;
-    const tag = bytes.toString('ascii', pos + 4, pos + 8);
-    if (tag === 'IDAT') blocks.push(bytes.subarray(pos + 8, pos + 8 + length));
-    if (tag === 'IEND') break;
-    pos += 12 + length;
-  }
-  const stride = width * channels;
-  const expected = (stride + 1) * height;
-  const raw = inflateSync(Buffer.concat(blocks), { maxOutputLength: expected });
-  if (raw.length !== expected) return null;
-  let previous = Buffer.alloc(stride);
-  let current = Buffer.alloc(stride);
+  const sample = samplePng(bytes, 9, 8, false);
+  if (!sample) return null;
+  const { pixels, width, height } = sample;
   const samples = new Uint8Array(72);
-  let sampleY = 0;
-  for (let y = 0; y < height; y++) {
-    const start = y * (stride + 1);
-    const filter = raw[start];
-    if (filter > 4) return null;
-    for (let x = 0; x < stride; x++) {
-      const left = x >= channels ? current[x - channels] : 0;
-      const up = previous[x];
-      const diagonal = x >= channels ? previous[x - channels] : 0;
-      let predict = 0;
-      if (filter === 1) predict = left;
-      if (filter === 2) predict = up;
-      if (filter === 3) predict = (left + up) >> 1;
-      if (filter === 4) {
-        const p = left + up - diagonal;
-        const a = Math.abs(p - left), b = Math.abs(p - up), c = Math.abs(p - diagonal);
-        predict = a <= b && a <= c ? left : b <= c ? up : diagonal;
-      }
-      current[x] = raw[start + 1 + x] + predict;
-    }
-    if (sampleY < 8 && Math.floor((sampleY + 0.5) * height / 8) === y) {
-      for (let x = 0; x < 9; x++) {
-        const p = Math.floor((x + 0.5) * width / 9) * channels;
-        const gray = channels < 3 ? current[p] : (77 * current[p] + 150 * current[p + 1] + 29 * current[p + 2]) >> 8;
-        samples[sampleY * 9 + x] = gray;
-      }
-      sampleY++;
-    }
-    [previous, current] = [current, previous];
+  for (let i = 0; i < samples.length; i++) {
+    const p = i * 3;
+    samples[i] = (77 * pixels[p] + 150 * pixels[p + 1] + 29 * pixels[p + 2]) >> 8;
   }
   const bits = [];
   for (let i = 0; i < 72; i++) if (i % 9 !== 8) bits.push(samples[i] > samples[i + 1]);

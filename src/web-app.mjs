@@ -1,3 +1,4 @@
+import { trainingService } from './training-service.mjs';
 import { splitService } from './dataset-splits.mjs';
 import { annotationService } from './dataset-annotations.mjs';
 import { datasetLibrary } from './dataset-library.mjs';
@@ -32,6 +33,7 @@ const styles = await asset('style.css'),
     (await asset('local.js')) +
     '\n' +
     (await asset('dataset-library.js')) + '\n' +
+    (await asset('training-view.js')) + '\n' +
     (await asset('views.js'));
 const html = (await asset('index.html'))
   .replace('/*styles*/', () => styles)
@@ -87,6 +89,7 @@ export function createUfdServer({
     library = datasetLibrary(dataDir, catalog),
     annotations = annotationService(library),
     splits = splitService(library),
+    training = trainingService(dataDir, splits),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
@@ -142,6 +145,31 @@ export function createUfdServer({
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
+      }
+      if (url.pathname === '/api/training/engines' && req.method === 'GET')
+        return json(res, 200, await training.engines(url.searchParams.get('refresh') === '1'));
+      if (url.pathname === '/api/training/selection' && req.method === 'GET')
+        return json(res, 200, await training.summary(url.searchParams.get('folder')));
+      if (url.pathname === '/api/training/runs') {
+        if (req.method === 'GET') return json(res, 200, await training.list());
+        if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
+      }
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact))?$').exec(url.pathname);
+      if (trainingRun) {
+        const [, id, action] = trainingRun;
+        if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
+        if (req.method === 'POST' && action === 'cancel') return json(res, 202, await training.cancel(id));
+        if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
+        if (req.method === 'GET' && action === 'artifact') {
+          const artifact = await training.artifact(id, url.searchParams.get('type'), Number(url.searchParams.get('epoch')));
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-length': String(artifact.bytes.length),
+            'content-disposition': 'attachment; filename="' + artifact.name + '"',
+            'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
+          });
+          return res.end(artifact.bytes);
+        }
       }
       if (url.pathname === '/api/datasets/split') {
         if (req.method === 'GET') return json(res, 200, await splits.get(url.searchParams.get('folder')));
@@ -639,6 +667,7 @@ export function createUfdServer({
       );
     }
   });
+  server.once('close', () => training.shutdown());
   return server;
 }
 
