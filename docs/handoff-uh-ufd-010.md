@@ -58,3 +58,19 @@ bodies were not validated by the Training Manager.
 - Fingerprints do not detect different settings that behave identically.
 - Records are plain objects: a caller can edit them.
 - Limits: 500 experiments per plan budget, 10,000 generated combinations, 32 parameters, 32 seeds.
+
+## Corrections (CLAUDE-UFD-COR-002)
+
+Commits `a87f982`, `166167c`. Dot findings C010-01, 02, 03 corrected. B009-X1 and X2 are closed on
+this side: `estimateFromResourcePlan` takes UFD-009's `deviceEstimate` (signature change; one existing
+test call was adapted, its assertions unchanged). Contract changes are in
+`experiment-planner-integration.md`. Tests with `UFD_SIBLINGS`: 161 passed, 0 failed, 3 skipped.
+
+Open after the second and last allowed cycle:
+
+- **Introduced by `166167c`:** moving an experiment to `ready` erases the provider's confirmation,
+  including `running`; `resumePlan` then proposes a new start, so a job that may still run could be
+  launched twice (finished work could also be redone). Do not rely on `resumePlan` after `ready`.
+- `evaluateStopping` accepts results of any validation split (older behaviour; effect not run).
+- UFD-011 accepts only one validation split, while this planner still builds plans with several.
+- Both safety margins compound on RAM and VRAM.
