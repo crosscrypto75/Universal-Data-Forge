@@ -207,6 +207,12 @@ test('E006-009-A requires a verified separate pool even for declared dedicated m
   assert.ok(assess('unified', 'gpu0', 'detected').conditions.includes('memory-pool-separation-unverified'));
   assert.ok(!assess('unified', 'gpu0').conditions.includes('memory-pool-separation-unverified'));
   assert.equal(assess('unified', 'unified').memory, 'shared');
+  const separate = planResources({ workload, inventory: mergeInventory([
+    { source: 'host-probe', level: 'verified', observation: { memory: { totalBytes: 6 * GiB,
+      availableBytes: 6 * GiB, poolId: 'unified' }, storage: { availableBytes: 500 * GiB } } },
+    { source: 'gpu-probe', level: 'verified', observation: { accelerators: [gpu(0, 24, { poolId: 'gpu0' })] } },
+  ]) });
+  assert.ok(separate.assessments[1].conditions.includes('memory-pool-separation-unverified'));
 });
 
 test('E006-009-B attributes conflicts to GPU identity, including prefixes and homonyms', () => {

@@ -106,4 +106,4 @@ reference for that adapter.
 
 ## Memory pool evidence
 
-A dedicated label is descriptive. An unconditional estimate based on separate capacity requires verified, different `memory.poolId` and accelerator `poolId` observations in the same inventory. Missing evidence produces `memory-pool-separation-unverified`. An identical verified pool is treated as shared. Sources without matching stable device identifiers stay separate. Conflict attribution uses the inventory-scoped device ID and field, even when labels repeat. The estimate and device ID must come from the same snapshot.
+A dedicated label is descriptive. An unconditional estimate based on separate capacity requires verified, different `memory.poolId` and accelerator `poolId` observations in the same inventory from a common verifying source. Missing evidence produces `memory-pool-separation-unverified`. An identical verified pool is treated as shared. Sources without matching stable device identifiers stay separate. Conflict attribution uses the inventory-scoped device ID and field, even when labels repeat. The estimate and device ID must come from the same snapshot.

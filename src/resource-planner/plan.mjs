@@ -19,6 +19,7 @@ function targets(inventory) {
     const disputed = inventory.conflicts.some((c) => c.field === 'memory.unified') ||
       relevant.some((c) => c.property === 'memoryType');
     const knownPools = memory.poolId?.level === 'verified' && a.poolId?.level === 'verified' &&
+      memory.poolId.source === a.poolId.source &&
       !relevant.some((c) => c.property === 'poolId') && !inventory.conflicts.some((c) => c.field === 'memory.poolId');
     const distinct = knownPools && value(memory.poolId) !== value(a.poolId);
     const samePool = knownPools && !distinct;
