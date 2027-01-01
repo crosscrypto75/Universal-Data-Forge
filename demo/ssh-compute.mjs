@@ -32,8 +32,8 @@ await writeFile(knownHosts, matches[0].replace(/^\S+/, '[127.0.0.1]:' + port) + 
 process.env.UFD_SSH_PROFILE = join(root, 'profile.json');
 await writeFile(process.env.UFD_SSH_PROFILE, JSON.stringify({ ...original, port, knownHostsFile: knownHosts }));
 const app = createUfdServer({ dataDir: root });
-await new Promise((ok) => app.listen(4206, '127.0.0.1', ok));
-const endpoint = 'http://127.0.0.1:4206/api/';
+await new Promise((ok) => app.listen(0, '127.0.0.1', ok));
+const endpoint = 'http://127.0.0.1:' + app.address().port + '/api/';
 async function api(path, payload, status = 200) {
   const response = await fetch(endpoint + path, payload === undefined ? {} : {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
@@ -89,6 +89,10 @@ async function runDemo() {
     remoteAuthorization: { confirmed: true, projectId: project.id, datasetVersion: plan.version,
       providerBinding: provider.binding, maxBytes: 64 * 1024 },
   };
+  await api('training/runs', options, 400);
+  await api('datasets/rights', { folder, ids: Object.keys(assignments).filter((id) => assignments[id] !== 'test'),
+    confirmed: true, effect: 'grant', uses: ['retain', 'train', 'validate', 'remote-transfer'],
+    reference: 'Synthetic fixture owned by the test operator' });
   await api('training/runs', { ...options, remoteAuthorization: undefined }, 400);
   await api('training/runs', { ...options, remoteAuthorization: { ...options.remoteAuthorization, maxBytes: 1 } }, 400);
   for (const item of reference) await writeFile(join(root, '.ufd-objects', item.digest), 'Invalid final-test bytes');
@@ -125,11 +129,14 @@ async function runDemo() {
   assert.ok(models.some((model) => model.id === final.id));
   console.log(JSON.stringify({ root, run: final.id, epochs: final.completedEpoch,
     accuracy: final.metrics.at(-1).validation.accuracy, artifact: final.artifact.sha256,
-    attempts: final.remote.attempts.length, cleaned: cleaned.remote.cleanedAt, url: 'http://127.0.0.1:4206/#training' }));
+    attempts: final.remote.attempts.length, cleaned: cleaned.remote.cleanedAt }));
 }
 
 try { await runDemo(); }
-catch (error) { await new Promise((ok) => app.close(ok)); proxy.close(); for (const socket of sockets) socket.destroy(); throw error; }
+finally {
+  for (const socket of sockets) socket.destroy();
+  await Promise.all([new Promise((ok) => app.close(ok)), new Promise((ok) => proxy.close(ok))]);
+}
 
 function samplePng(category, example) {
   const width = 24;

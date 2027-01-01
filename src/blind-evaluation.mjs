@@ -35,9 +35,9 @@ function conditions() {
   };
 }
 
-export function blindEvaluation(dataDir, library, training) {
+export function blindEvaluation(dataDir, library, training, rights) {
   const root = join(dataDir, '.ufd-evaluation');
-  const vault = referenceVault(library);
+  const vault = referenceVault(library, rights);
   let active;
   let owner;
   let closed = false;
@@ -152,7 +152,7 @@ export function blindEvaluation(dataDir, library, training) {
     check(header.__metadata__?.ufd_base === base.item.sha256 && Object.keys(saved).length === Object.keys(config).length &&
       Object.keys(config).every((key) => JSON.stringify(config[key]) === JSON.stringify(saved[key])),
     'LoRA adapter metadata does not match its recorded base and settings');
-    const session = await authorizeLanguageTest(library, input.folder, trained);
+    const session = await authorizeLanguageTest(library, input.folder, trained, rights);
     const identity = { ...languageProtocol, context: config.context, runtime, sandbox: 'bubblewrap-cpu',
       baseSha256: base.item.sha256, splitId: session.splitId, datasetVersion: session.datasetVersion,
       referenceSha256: session.referenceSha256 };

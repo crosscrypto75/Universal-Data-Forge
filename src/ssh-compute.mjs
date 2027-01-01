@@ -107,16 +107,18 @@ function checkpointMeasures(measures, classes, count) {
   return { count, loss: measures.loss, accuracy: measures.accuracy, byClass };
 }
 
-export function sshCompute() {
+export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
   let observed;
   async function find() {
+    if (profileForHost) return profileForHost();
     if (!process.env.UFD_SSH_PROFILE) return null;
     return approvedProfile();
   }
 
-  async function rpc(profile, op, data = {}, attempts = 3) {
+  async function rpc(profile, op, data = {}, attempts = 3, beforeAttempt) {
     for (let index = 0; ; index++) {
-      try { return await exchange(profile, { op, ...data }); }
+      await beforeAttempt?.();
+      try { return await exchangePacket(profile, { op, ...data }); }
       catch (error) {
         if (!(error instanceof UnknownRemoteState) || index + 1 >= attempts) throw error;
         await pause(400 * (index + 1));
@@ -171,16 +173,34 @@ export function sshCompute() {
     return profile;
   }
 
+  async function cleanup(run) {
+    const profile = await bound(run.compute);
+    for (const id of run.remote.attempts) {
+      const current = await rpc(profile, 'status', { id });
+      if (current.status === 'staging') await rpc(profile, 'cancel', { id });
+      const state = await rpc(profile, 'cleanup', { id });
+      check(['removed', 'missing'].includes(state.status), 'Remote cleanup has not been confirmed');
+    }
+  }
+
   return {
     provider, select,
     async requestCancel(run) {
       const profile = await bound(run.compute);
       return rpc(profile, 'cancel', { id: run.remote.attempts.at(-1) }, 1);
     },
-    async run({ run, samples, checkpoint, onCheckpoint, onProgress, signal, shuttingDown, beforeLaunch }) {
+    async run({ run, samples, checkpoint, onCheckpoint, onProgress, signal, shuttingDown, beforeLaunch, verifyTransfer }) {
       const profile = await bound(run.compute);
       const id = run.remote.attempts.at(-1);
-      const call = (op, data) => rpc(profile, op, { id, ...data });
+      const call = (op, data, beforeAttempt) => rpc(profile, op, { id, ...data }, 3, beforeAttempt);
+      const authorize = (item) => async () => {
+        signal.throwIfAborted();
+        await bound(run.compute);
+        await verifyTransfer(item);
+        signal.throwIfAborted();
+      };
+      const host = await rpc(profile, 'probe');
+      check(host.protocol === sshProtocol, 'Update the remote UFD agent before using this SSH provider');
       let status = await call('status');
       const interrupt = async () => {
         if (shuttingDown()) throw new UnknownRemoteState('SSH job retained for reconnection after shutdown');
@@ -193,56 +213,85 @@ export function sshCompute() {
           classes: run.classes.map((_, i) => 'class-' + i), counts: run.counts,
           config: run.config, checkpoint: checkpoint ? { epoch: checkpoint.epoch, weights: checkpoint.weights } : null,
           maxBytes: run.remote.authorization.maxBytes, maxWallSeconds: run.compute.maxWallSeconds,
-        } });
+          authorizedUntil: run.remote.authorization.expiresAt,
+        } }, authorize());
       }
       if (status.status === 'staging' && !signal.aborted && !run.remote.cancelPending) {
-        check(run.remote.authorization.expiresAt >= Date.now(), 'SSH transfer authorization expired');
-        let transferred = 0;
-        let index = 0;
-        for await (const { file, category, partition } of samples) {
-          if (signal.aborted) break;
-          check(['train', 'validation'].includes(partition), 'SSH transfer excludes final test data');
-          const bytes = await verifiedBytes(file);
-          transferred += bytes.length;
-          check(transferred <= run.remote.authorization.maxBytes, 'SSH transfer exceeds authorized bytes');
-          const result = await call('put', { index, sample: {
-            partition, category: run.classes.indexOf(category), sha256: file.digest, bytes: bytes.toString('base64'),
-          } });
-          check(result.sha256 === file.digest, 'SSH receipt fingerprint changed');
-          onProgress({ phase: 'loading', completed: ++index, total: run.counts.train + run.counts.validation });
-        }
-        if (!signal.aborted) {
-          await beforeLaunch();
-          status = await call('start');
+        try {
+          await authorize()();
+          let transferred = 0;
+          let index = 0;
+          for await (const { file, id: item, category, partition } of samples) {
+            if (signal.aborted) break;
+            check(['train', 'validation'].includes(partition), 'SSH transfer excludes final test data');
+            const bytes = await verifiedBytes(file);
+            transferred += bytes.length;
+            check(transferred <= run.remote.authorization.maxBytes, 'SSH transfer exceeds authorized bytes');
+            const result = await call('put', { index, sample: {
+              partition, category: run.classes.indexOf(category), sha256: file.digest, bytes: bytes.toString('base64'),
+            } }, authorize(item));
+            check(result.sha256 === file.digest, 'SSH receipt fingerprint changed');
+            onProgress({ phase: 'loading', completed: ++index, total: run.counts.train + run.counts.validation });
+          }
+          if (!signal.aborted) {
+            await authorize()();
+            await beforeLaunch();
+            if (!signal.aborted) status = await call('start', {}, authorize());
+          }
+        } catch (error) {
+          if (error instanceof UnknownRemoteState) throw error;
+          if (signal.aborted) status = await interrupt();
+          else {
+            status = await call('cancel');
+            if (terminal.has(status.status)) await call('cleanup');
+            else throw new UnknownRemoteState('Remote cancellation must be confirmed before cleanup');
+            throw error;
+          }
         }
       }
       let cancelled = false;
+      let retentionEnded = false;
+      let nextRightsCheck = 0;
       const deadline = Date.now() + (run.compute.maxWallSeconds + 120) * 1000;
       for (;;) {
-        if ((signal.aborted || run.remote.cancelPending) && !cancelled && !terminal.has(status.status)) {
+        if (!retentionEnded && !cancelled && Date.now() >= nextRightsCheck) {
+          nextRightsCheck = Date.now() + 2500;
+          try { await verifyTransfer(); }
+          catch { retentionEnded = true; }
+        }
+        if ((signal.aborted || retentionEnded || run.remote.cancelPending) && !cancelled && !terminal.has(status.status)) {
           status = await interrupt();
           cancelled = true;
         }
-        for (const pointer of status.checkpoints ?? []) {
-          if (pointer.epoch <= run.completedEpoch) continue;
-          check(pointer.epoch === run.completedEpoch + 1 && pointer.epoch <= run.config.epochs,
-            'SSH checkpoint epoch is incompatible');
-          const packet = await call('checkpoint', { epoch: pointer.epoch });
-          const bytes = Buffer.from(packet.bytes, 'base64');
-          check(bytes.length <= 1024 ** 2 && hash(bytes) === packet.sha256 && packet.sha256 === pointer.sha256,
-            'SSH checkpoint fingerprint changed');
-          const entry = JSON.parse(bytes);
-          check(entry.epoch === pointer.epoch && Array.isArray(entry.weights) &&
-            entry.weights.length === run.classes.length * 433 &&
-            entry.weights.every((value) => Number.isFinite(value) && Math.abs(value) <= 1e6),
-          'SSH checkpoint contents are incompatible');
-          await onCheckpoint({ epoch: entry.epoch, weights: entry.weights, metrics: {
-            epoch: entry.epoch,
-            training: checkpointMeasures(entry.metrics?.training, run.classes, run.counts.train),
-            validation: checkpointMeasures(entry.metrics?.validation, run.classes, run.counts.validation),
-          } });
+        try {
+          for (const pointer of status.checkpoints ?? []) {
+            if (pointer.epoch <= run.completedEpoch) continue;
+            check(pointer.epoch === run.completedEpoch + 1 && pointer.epoch <= run.config.epochs,
+              'SSH checkpoint epoch is incompatible');
+            const packet = await call('checkpoint', { epoch: pointer.epoch });
+            const bytes = Buffer.from(packet.bytes, 'base64');
+            check(bytes.length <= 1024 ** 2 && hash(bytes) === packet.sha256 && packet.sha256 === pointer.sha256,
+              'SSH checkpoint fingerprint changed');
+            const entry = JSON.parse(bytes);
+            check(entry.epoch === pointer.epoch && Array.isArray(entry.weights) &&
+              entry.weights.length === run.classes.length * 433 &&
+              entry.weights.every((value) => Number.isFinite(value) && Math.abs(value) <= 1e6),
+            'SSH checkpoint contents are incompatible');
+            await onCheckpoint({ epoch: entry.epoch, weights: entry.weights, metrics: {
+              epoch: entry.epoch,
+              training: checkpointMeasures(entry.metrics?.training, run.classes, run.counts.train),
+              validation: checkpointMeasures(entry.metrics?.validation, run.classes, run.counts.validation),
+            } });
+          }
+        } catch (error) {
+          if (retentionEnded && terminal.has(status.status)) await cleanup(run);
+          throw error;
         }
         if (status.progress) onProgress(status.progress);
+        if (retentionEnded && terminal.has(status.status)) {
+          await cleanup(run);
+          return { cancelled: true, stopReason: 'remote-authorization-ended', cleanedAt: new Date().toISOString() };
+        }
         if (status.status === 'complete') return { cancelled: false };
         if (status.status === 'cancelled') return { cancelled: true, stopReason: status.stopReason ?? null };
         if (status.status === 'failed') throw Error('SSH CPU worker failed');
@@ -252,14 +301,6 @@ export function sshCompute() {
         status = await call('status');
       }
     },
-    async cleanup(run) {
-      const profile = await bound(run.compute);
-      for (const id of run.remote.attempts) {
-        const current = await rpc(profile, 'status', { id });
-        if (current.status === 'staging') await rpc(profile, 'cancel', { id });
-        const state = await rpc(profile, 'cleanup', { id });
-        check(['removed', 'missing'].includes(state.status), 'Remote cleanup has not been confirmed');
-      }
-    },
+    cleanup,
   };
 }

@@ -103,7 +103,7 @@ function checkedClasses(source, selected, adapter, config) {
   return { classes: chosen.map(({ name }) => name), counts, total };
 }
 
-export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
+export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, rights) {
   const root = join(dataDir, '.ufd-training');
   const engines = engineRegistry();
   const compute = computeRegistry();
@@ -162,7 +162,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
   async function summary(folder, engine = 'ufd-cpu-png') {
     const adapter = engines.adapter(engine);
     check(adapter, 'Choose a supported training engine');
-    const { samples, ...data } = await splits.trainingSelection(folder, adapter);
+    const { samples, rows, ...data } = await splits.trainingSelection(folder, adapter);
     return data;
   }
 
@@ -289,14 +289,30 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
           await save(run);
         },
       });
+      const verifyTransfer = async (id) => {
+        const scope = run.remote.authorization;
+        const { datasets } = await workspaceSnapshot();
+        check(scope.confirmed && scope.expiresAt > Date.now() && scope.datasetVersion === source.datasetVersion &&
+          scope.providerBinding === run.compute.binding && datasets.some((entry) => entry.folder === run.folder && entry.project === scope.projectId),
+        'SSH authorization expired or its scope changed');
+        const selected = source.rows(run.classes);
+        const rows = id === undefined ? selected : selected.filter((row) => row.id === id);
+        check(rows.length && rows.every((row) => row.partition === 'train' || row.partition === 'validation'),
+          'SSH transfer excludes final test data');
+        await rights?.requireRows(run.folder, rows, ({ partition }) => partition === 'train' ? 'train' : 'validate', { remote: true });
+        await rights?.requireRows(run.folder, rows, 'retain', { remote: true });
+      };
       const result = run.remote
-        ? await ssh.run({ ...work(controller.signal), shuttingDown: () => closed, beforeLaunch: async () => {
+        ? await ssh.run({ ...work(controller.signal), verifyTransfer, shuttingDown: () => closed, beforeLaunch: async () => {
           run.remote.dispatched = true;
           await save(run);
         } })
         : await compute.run(run.compute, controller, (signal) => adapter.run(work(signal)));
       ticket.finalizing = true;
-      if (run.remote) run.remote.cancelPending = false;
+      if (run.remote) {
+        run.remote.cancelPending = false;
+        if (result.cleanedAt) run.remote.cleanedAt = result.cleanedAt;
+      }
       if (result.cancelled || (!run.remote && controller.signal.aborted)) {
         if (result.stopReason) outcome.stopReason = result.stopReason;
         outcome.status = 'cancelled';
@@ -365,11 +381,18 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
           'Choose a locked text dataset with 1–256 compatible files across training and validation');
         chosen = { counts, total, classes: [] };
       } else chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
+      const selectedRows = source.rows(chosen.classes);
+      if (!remote) await rights?.requireRows(source.folder, selectedRows,
+        ({ partition }) => partition === 'train' ? 'train' : 'validate');
       let authorization;
       if (remote) {
         const { datasets } = await workspaceSnapshot();
         const projectId = datasets.find(({ folder }) => folder === source.folder)?.project;
         const consent = previous?.remote?.authorization ?? input.remoteAuthorization;
+        if (previous?.status !== 'interrupted') {
+          await rights?.requireRows(source.folder, selectedRows, ({ partition }) => partition === 'train' ? 'train' : 'validate', { remote: true });
+          await rights?.requireRows(source.folder, selectedRows, 'retain', { remote: true });
+        }
         const bytes = source.diagnostics.classes.filter(({ name }) => chosen.classes.includes(name))
           .reduce((sum, item) => sum + item.inputBytes, 0);
         check(projectId && consent?.confirmed === true && consent.projectId === projectId &&
@@ -439,7 +462,8 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
       if (!previous) await mkdir(runPath(run.id), { mode: 0o700 });
       if (remote && !reattach) {
         check(authorization.expiresAt >= Date.now(), 'SSH transfer authorization expired');
-        run.remote = { attempts: [...(run.remote?.attempts ?? []), randomUUID()], authorization, dispatched: false };
+        run.remote = { attempts: [...(run.remote?.attempts ?? []), randomUUID()], authorization, dispatched: false,
+          sourceLineage: { kind: 'locked-split', splitId: source.splitId, fingerprint: source.datasetVersion } };
       }
       Object.assign(run, { compute: allocation, stopReason: null, status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
@@ -488,6 +512,20 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
       await save(run);
       return run;
     } finally { if (active === ticket) active = undefined; }
+  }
+
+  async function publication(id) {
+    const run = await get(id);
+    check(run.status === 'complete' && run.artifact, 'A completed model is required');
+    check(!run.base && !run.pretrained, 'A separate rights verification is required for the base model');
+    const source = await splits.trainingSelection(run.folder, engines.adapter(run.engine));
+    check(source.splitId === run.splitId && source.datasetVersion === run.datasetVersion,
+      'The recorded training dataset lineage is unavailable');
+    const rows = source.rows(run.classes);
+    check(rows.length && rows.length === run.counts.train + run.counts.validation, 'Incomplete model lineage');
+    const decisions = await rights?.requireRows(run.folder, rows, 'publish-model', { attribution: false });
+    check(decisions, 'The model rights registry is unavailable');
+    return { modelId: id, modelSha256: run.artifact.sha256, splitId: run.splitId, datasetVersion: run.datasetVersion };
   }
 
   async function artifact(id, type, epoch) {
@@ -588,7 +626,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

@@ -34,7 +34,7 @@ export async function readBlindFile(library, row) {
   } finally { await handle.close(); }
 }
 
-export function referenceVault(library) {
+export function referenceVault(library, rights) {
   function inspect(state, folder, model) {
     const plan = state.splits[slot(folder)];
     check(plan?.lockedAt, 'Blind evaluation requires a locked final test');
@@ -84,10 +84,12 @@ export function referenceVault(library) {
       });
     }
     const { plan, examples, referenceSha256 } = result;
+    await rights?.requireRows(folder, examples.map(({ row }) => row), 'evaluate');
     return {
       folder, splitId: plan.id, datasetVersion: plan.version, referenceSha256, count: examples.length,
       async *inputs() {
         for (const { id, row } of examples) {
+          await rights?.requireRows(folder, [row], 'evaluate');
           const raw = await readBlindFile(library, row);
           if (model.vision) {
             yield { id, bytes: raw.toString('base64') };

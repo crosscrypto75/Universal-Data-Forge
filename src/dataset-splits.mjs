@@ -130,7 +130,7 @@ function view(plan) {
   };
 }
 
-export function splitService(library) {
+export function splitService(library, rights) {
   async function candidates(state, folder) {
     const candidates = [];
     let excluded = 0;
@@ -214,7 +214,7 @@ export function splitService(library) {
       return view(plan);
     });
   }
-  async function exportPartition(folder, partition) {
+  async function exportPartition(folder, partition, distribution = false) {
     folder = await library.canonical(folder);
     check(['train', 'validation'].includes(partition), 'Final test data is not available for training export');
     const state = await library.state();
@@ -223,12 +223,15 @@ export function splitService(library) {
     const records = [];
     for (const row of plan.rows.filter((r) => r.partition === partition)) {
       check(!isSealedDigest(state, row.sha256), 'Final test bytes are not available in training exports');
+      const decision = rights?.enforce(state, folder, row, distribution ? 'redistribute' :
+        partition === 'train' ? 'train' : 'validate', { attribution: distribution && Boolean(row.provenance?.creator ?? row.provenance?.authors) });
       const file = await library.verifySnapshot(row);
       check(file.digest === row.sha256, 'Prepared file has changed');
       records.push({
         id: row.id, sha256: row.sha256, type: row.type, format: row.format, rights: row.rights,
         license: row.license, annotation: row.annotation?.status === 'verified' ? row.annotation : null,
-        storagePath: file.path,
+        ...(distribution ? { provenance: row.provenance, obligations: decision?.obligations ?? [] }
+          : { storagePath: file.path }),
       });
     }
     return { schemaVersion: 1, id: plan.id, version: plan.version, partition, seed: plan.seed, records };
@@ -271,6 +274,10 @@ export function splitService(library) {
       diagnostics: { exclusions, classes: [...coverage].map(([name, value]) => ({ name,
         trainGroups: value.train.size, validationGroups: value.validation.size, inputBytes: value.bytes })) },
       classes: [...classes.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
+      rows(names) {
+        const selected = new Set(names);
+        return eligible.filter(({ category }) => adapter.language || selected.has(category)).map(({ row }) => row);
+      },
       async *samples(names, signal, onlyPartition) {
         const selected = new Set(names);
         const origins = new Map();
@@ -286,6 +293,7 @@ export function splitService(library) {
               .flatMap((candidate) => candidate.rows.filter((item) => item.partition === 'test').map((item) => item.sha256)));
           }
           check(!heldOut.has(row.sha256), 'Final test bytes are not available to training');
+          rights?.enforce(current, folder, row, row.partition === 'train' ? 'train' : 'validate');
           const file = await library.verifySnapshot(row, origins);
           yield { file, id: row.id, category, partition: row.partition, format: row.format };
         }

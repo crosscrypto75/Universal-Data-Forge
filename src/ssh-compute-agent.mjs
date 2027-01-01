@@ -1,6 +1,6 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { open, mkdir, lstat, readFile, readdir, realpath, rename, rm, statfs, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, lstat, readFile, readdir, realpath, rename, rm, statfs, unlink, writeFile } from 'node:fs/promises';
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,8 +8,12 @@ import { promisify } from 'node:util';
 import { cpuPngAdapter } from './training-engines.mjs';
 
 export const sshLimits = Object.freeze({ maxFiles: 256, maxBytes: 64 * 1024 ** 2, maxWallSeconds: 3600 });
-export const sshProtocol = 'ufd-ssh-cpu-png/v1';
+export const sshProtocol = 'ufd-ssh-cpu-png/v2';
 const exec = promisify(execFile);
+const flock = '/usr/bin/flock';
+const executionPath = (root, id) => join(root, id + '.execution.lock');
+const tombstone = (root, id) => join(root, id + '.removed');
+const runnable = new Set(['queued', 'running']);
 const self = fileURLToPath(import.meta.url);
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
@@ -59,7 +63,8 @@ function validatedSpec(spec) {
     new Set(spec.classes).size === spec.classes.length && integer(spec.counts?.train, 1, limits.maxFiles) &&
     integer(spec.counts?.validation, 1, limits.maxFiles) &&
     spec.counts.train + spec.counts.validation <= limits.maxFiles && integer(spec.maxWallSeconds, 1, limits.maxWallSeconds) &&
-    integer(spec.maxBytes, 1, limits.maxBytes), 'Invalid remote training limits');
+    integer(spec.maxBytes, 1, limits.maxBytes) && Number.isSafeInteger(spec.authorizedUntil) &&
+    spec.authorizedUntil <= Date.now() + 25 * 60 * 60 * 1000, 'Invalid remote training limits');
   const { epochs, batchSize, learningRate, seed } = spec.config ?? {};
   requireValue(integer(epochs, 1, 30) && integer(batchSize, 1, 64) && integer(seed, 0, 0xffffffff) &&
     Number.isFinite(learningRate) && learningRate >= 0.0001 && learningRate <= 0.2 &&
@@ -70,7 +75,7 @@ function validatedSpec(spec) {
     checkpoint.weights.length === spec.classes.length * (cpuPngAdapter.features + 1) &&
     checkpoint.weights.every((value) => Number.isFinite(value) && Math.abs(value) <= 1e6), 'Invalid warm start');
   return { classes: spec.classes, counts: { train: spec.counts.train, validation: spec.counts.validation },
-    config: { epochs, batchSize, learningRate, seed }, checkpoint, maxWallSeconds: spec.maxWallSeconds, maxBytes: spec.maxBytes };
+    config: { epochs, batchSize, learningRate, seed }, checkpoint, maxWallSeconds: spec.maxWallSeconds, maxBytes: spec.maxBytes, authorizedUntil: spec.authorizedUntil };
 }
 
 async function jobDir(root, id, create = false) {
@@ -100,7 +105,10 @@ function verifiedSample(row, spec) {
 async function worker(root, id) {
   const dir = await jobDir(root, id);
   const spec = await meta(dir);
-  let current = await state(dir);
+  const { stdout } = await exec(flock, ['-w', '15', '-o', join(root, 'control.lock'),
+    process.execPath, self, 'claim-worker', root, id]);
+  if (stdout.trim() !== 'claimed') return;
+  const current = await state(dir);
   const controller = new AbortController();
   let expired = false;
   let writes = Promise.resolve();
@@ -110,7 +118,9 @@ async function worker(root, id) {
     writes = writes.catch(() => {}).then(() => publish(join(dir, 'state.json'), snapshot));
     return writes;
   };
-  const timer = setTimeout(() => { expired = true; controller.abort(); }, spec.maxWallSeconds * 1000);
+  const budgetMs = spec.maxWallSeconds * 1000;
+  const authorizationMs = Math.max(0, (spec.authorizedUntil ?? 0) - Date.now());
+  const timer = setTimeout(() => { expired = true; controller.abort(); }, Math.min(budgetMs, authorizationMs));
   const cancel = setInterval(() => {
     void isCancelled(dir).then((flag) => { if (flag) controller.abort(); }).catch(() => controller.abort());
     if (updated) {
@@ -119,12 +129,10 @@ async function worker(root, id) {
     }
   }, 350);
   try {
-    if (await isCancelled(dir)) {
+    if (await isCancelled(dir) || !authorizationMs) {
       current.status = 'cancelled';
       return;
     }
-    current.status = 'running';
-    await save();
     async function* samples() {
       for (let i = 0; i < spec.counts.train + spec.counts.validation; i++) {
         const row = await json(join(dir, sampleName(i)));
@@ -148,7 +156,7 @@ async function worker(root, id) {
       },
     });
     current.status = result.cancelled || controller.signal.aborted ? 'cancelled' : 'complete';
-    if (expired) current.stopReason = 'compute-budget';
+    if (expired) current.stopReason = authorizationMs <= budgetMs ? 'remote-authorization-ended' : 'compute-budget';
   } catch {
     current.status = 'failed';
     current.error = 'Remote CPU worker rejected the input or could not save its state';
@@ -156,27 +164,58 @@ async function worker(root, id) {
     clearTimeout(timer);
     clearInterval(cancel);
     current.progress = null;
-    await unlink(join(root, 'active')).catch(() => {});
     await save();
   }
 }
 
+async function reconcile(root, id, dir, current) {
+  if (!runnable.has(current.status)) return current;
+  const legacy = await optional(() => readFile(join(root, 'active'), 'utf8'));
+  if (legacy === id) return current;
+  // A launch record may precede the detached worker acquiring its kernel lock.
+  if (current.status === 'queued' && Date.now() - (current.queuedAt ?? 0) < 5000) return current;
+  try { await exec(flock, ['-n', '-E', '75', executionPath(root, id), '/usr/bin/true']); }
+  catch (error) { if (error.code === 75) return current; throw error; }
+  const latest = await state(dir);
+  if (!runnable.has(latest.status)) return latest;
+  latest.status = await isCancelled(dir) ? 'cancelled' : 'failed';
+  latest.error = 'Remote worker stopped before publishing a terminal state';
+  latest.progress = null;
+  await publish(join(dir, 'state.json'), latest);
+  return latest;
+}
+
 async function rpc(root, input) {
   if (input.op === 'probe') return discover(root);
+  requireValue(typeof input.id === 'string' && uuid.test(input.id), 'Invalid remote job identifier');
+  if (await optional(() => lstat(tombstone(root, input.id)))) {
+    requireValue(['cleanup', 'status', 'cancel'].includes(input.op), 'Remote job was already removed');
+    if (input.op === 'cleanup') await rm(join(root, input.id), { recursive: true, force: true });
+    return { status: input.op === 'cleanup' ? 'removed' : 'missing' };
+  }
   if (input.op === 'create') {
     const spec = validatedSpec(input.spec);
     const dir = await jobDir(root, input.id, true);
     const stored = await optional(() => meta(dir));
     if (stored) requireValue(JSON.stringify(stored) === JSON.stringify(spec), 'Remote idempotency mismatch');
-    else {
-      await publish(join(dir, 'spec.json'), spec);
+    else await publish(join(dir, 'spec.json'), spec);
+    if (!(await optional(() => state(dir))))
       await publish(join(dir, 'state.json'), { status: 'staging', progress: null, checkpoints: [] });
-    }
     return state(dir);
   }
   const dir = await optional(() => jobDir(root, input.id));
   if (!dir) return { status: 'missing' };
-  const current = await state(dir);
+  const initial = await optional(() => state(dir));
+  if (!initial) {
+    if (input.op === 'cleanup') {
+      await publish(tombstone(root, input.id), { removedAt: new Date().toISOString() });
+      await rm(dir, { recursive: true });
+      return { status: 'removed' };
+    }
+    requireValue(input.op === 'status' || input.op === 'cancel', 'Remote creation has not been confirmed');
+    return { status: 'missing' };
+  }
+  const current = await reconcile(root, input.id, dir, initial);
   if (input.op === 'status') return current;
   if (input.op === 'cancel') {
     if (terminal.has(current.status)) return current;
@@ -189,7 +228,9 @@ async function rpc(root, input) {
   }
   if (input.op === 'cleanup') {
     requireValue(terminal.has(current.status), 'Remote job is not terminal');
+    await publish(tombstone(root, input.id), { removedAt: new Date().toISOString() });
     await rm(dir, { recursive: true });
+    await unlink(executionPath(root, input.id)).catch(() => {});
     return { status: 'removed' };
   }
   if (input.op === 'checkpoint') {
@@ -203,6 +244,8 @@ async function rpc(root, input) {
   }
   const spec = await meta(dir);
   const total = spec.counts.train + spec.counts.validation;
+  if (current.status === 'staging')
+    requireValue(spec.authorizedUntil > Date.now(), 'Remote transfer authorization expired');
   if (input.op === 'put') {
     requireValue(current.status === 'staging' && integer(input.index, 0, total - 1), 'Remote job is not accepting samples');
     const raw = verifiedSample(input.sample, spec);
@@ -236,37 +279,34 @@ async function rpc(root, input) {
   }
   requireValue(bytes <= spec.maxBytes && counts.train === spec.counts.train && counts.validation === spec.counts.validation &&
     observed.storage.freeBytes >= bytes, 'Remote staged data does not match its authorized scope');
-  const lease = join(root, 'active');
-  const locked = await open(lease, 'wx').catch((error) => {
-    if (error.code !== 'EEXIST') throw error;
-    return null;
-  });
-  if (!locked) {
-    const latest = await state(dir);
-    if (latest.status !== 'staging' || await optional(() => readFile(lease, 'utf8')) === input.id) return latest;
-    throw Error('Remote CPU slot is busy');
+  const legacyLease = join(root, 'active');
+  if (await optional(() => lstat(legacyLease))) {
+    const owner = await readFile(legacyLease, 'utf8');
+    requireValue(uuid.test(owner), 'Legacy SSH worker lease requires operator verification');
+    const previous = await optional(async () => state(await jobDir(root, owner)));
+    requireValue(terminal.has(previous?.status), 'Legacy SSH worker lease requires operator verification');
+    await unlink(legacyLease);
   }
-  try { await locked.writeFile(input.id); } finally { await locked.close(); }
+  for (const entry of await readdir(root, { withFileTypes: true })) {
+    if (!entry.isDirectory() || !uuid.test(entry.name) || entry.name === input.id) continue;
+    const other = await jobDir(root, entry.name);
+    const previous = await optional(() => state(other));
+    if (previous) requireValue(!runnable.has((await reconcile(root, entry.name, other, previous)).status),
+      'Remote CPU slot is busy');
+  }
+  current.status = 'queued';
+  current.queuedAt = Date.now();
+  await publish(join(dir, 'state.json'), current);
   try {
-    // A delayed repeat may have read staging before the first launch finished.
-    // The durable state must be checked again under the host's execution lease.
-    const latest = await state(dir);
-    if (latest.status !== 'staging') {
-      await unlink(lease);
-      return latest;
-    }
-    current.status = 'queued';
-    await publish(join(dir, 'state.json'), current);
-    const child = spawn(process.execPath, [self, 'worker', root, input.id], { detached: true, stdio: 'ignore' });
+    const child = spawn(flock, ['-n', '-F', executionPath(root, input.id), process.execPath, self, 'worker', root, input.id],
+      { detached: true, stdio: 'ignore' });
     await new Promise((ok, no) => { child.once('spawn', ok); child.once('error', no); });
     child.unref();
-    return current;
   } catch {
-    await unlink(lease).catch(() => {});
     current.status = 'failed';
     await publish(join(dir, 'state.json'), current);
-    return current;
   }
+  return current;
 }
 
 async function main() {
@@ -276,7 +316,16 @@ async function main() {
   const root = await realpath(supplied);
   requireValue(root === supplied, 'Configure a canonical remote job root');
   if (mode === 'worker') return worker(root, id);
-  requireValue(mode === 'rpc', 'Unknown agent mode');
+  if (mode === 'claim-worker') {
+    const dir = await jobDir(root, id);
+    const snapshot = await state(dir);
+    if (snapshot.status !== 'queued') return;
+    snapshot.status = await isCancelled(dir) ? 'cancelled' : 'running';
+    await publish(join(dir, 'state.json'), snapshot);
+    if (snapshot.status === 'running') console.log('claimed');
+    return;
+  }
+  requireValue(mode === 'rpc' || mode === 'locked-rpc', 'Unknown agent mode');
   const chunks = [];
   let size = 0;
   for await (const chunk of process.stdin) {
@@ -284,7 +333,17 @@ async function main() {
     requireValue(size <= 3 * 1024 ** 2, 'Oversized remote packet');
     chunks.push(chunk);
   }
-  console.log(JSON.stringify({ value: await rpc(root, JSON.parse(Buffer.concat(chunks))) }));
+  const bytes = Buffer.concat(chunks);
+  if (mode === 'locked-rpc') {
+    console.log(JSON.stringify({ value: await rpc(root, JSON.parse(bytes)) }));
+    return;
+  }
+  const child = spawn(flock, ['-w', '15', '-o', join(root, 'control.lock'), process.execPath, self, 'locked-rpc', root],
+    { stdio: ['pipe', 'inherit', 'ignore'] });
+  const exit = new Promise((ok, no) => { child.once('close', ok); child.once('error', no); });
+  child.stdin.on('error', () => {});
+  child.stdin.end(bytes);
+  requireValue(await exit === 0, 'Remote control lock unavailable');
 }
 if (process.argv[1] && resolve(process.argv[1]) === self) {
   try { await main(); }

@@ -35,7 +35,9 @@ async function declarations(dataDir, folder) {
 export function datasetQuality(library, { dataDir, imbalanceRatio = 2 } = {}) {
   async function report(folder, { signal } = {}) {
     folder = await library.canonical(folder);
-    const state = await library.state();
+    return library.exclusive((state) => reportLocked(folder, state, signal));
+  }
+  async function reportLocked(folder, state, signal) {
     const members = (await library.members(state, folder))
       .filter((item) => !isSealedDigest(state, item.record.download?.sha256));
     const declared = await declarations(dataDir, folder);

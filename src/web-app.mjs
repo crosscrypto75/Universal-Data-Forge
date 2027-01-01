@@ -13,6 +13,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { localConnector } from './connectors/local.mjs';
 import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
+import { datasetRights } from './rights/service.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
 import { largeDownload } from './connectors/hugging-face.mjs';
 import { maxCodeBytes } from './connectors/github.mjs';
@@ -98,9 +99,10 @@ export function createUfdServer({
     catalog = workspace(dataDir, registry, persistWorkspace),
     library = datasetLibrary(dataDir, catalog),
     annotations = annotationService(library),
-    splits = splitService(library),
-    training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot),
-    evaluation = blindEvaluation(dataDir, library, training),
+    rights = datasetRights(library),
+    splits = splitService(library, rights),
+    training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot, rights),
+    evaluation = blindEvaluation(dataDir, library, training, rights),
     benchmarks = benchmarkService(dataDir, evaluation),
     ai = aiConnections(dataDir),
     jobs = new Map(),
@@ -120,6 +122,8 @@ export function createUfdServer({
     return pending;
   }
   const bulk = createImporter({ dataDir, library, commit: commitImport });
+  // Recover interrupted publications before serving import or quality requests.
+  void bulk.prepare().catch(() => {});
   const quality = datasetQuality(library, { dataDir });
   async function importZip(req, res, params) {
     await bulk.prepare();
@@ -261,7 +265,7 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200, await training.list());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
-      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote))?$').exec(url.pathname);
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote|publication))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
         if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
@@ -271,6 +275,8 @@ export function createUfdServer({
         if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
         if (req.method === 'POST' && action === 'preview') return json(res, 200, await training.preview(id, await body(req, 8192)));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
+        if (req.method === 'GET' && action === 'publication')
+          return json(res, 200, await training.publication(id));
         if (req.method === 'GET' && action === 'artifact') {
           const artifact = await training.artifact(id, url.searchParams.get('type'), Number(url.searchParams.get('epoch')));
           res.writeHead(200, {
@@ -289,7 +295,8 @@ export function createUfdServer({
       if (url.pathname === '/api/datasets/split/lock' && req.method === 'POST')
         return json(res, 200, await splits.lock(await body(req)));
       if (url.pathname === '/api/datasets/split/export' && req.method === 'GET') {
-        const data = await splits.exportPartition(url.searchParams.get('folder'), url.searchParams.get('partition'));
+        const data = await splits.exportPartition(url.searchParams.get('folder'), url.searchParams.get('partition'),
+          url.searchParams.get('distribution') === 'true');
         res.setHeader('content-disposition', 'attachment; filename="partition.json"');
         return json(res, 200, data);
       }
@@ -303,8 +310,14 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200,
           await annotations.history(url.searchParams.get('folder'), url.searchParams.get('id')));
       }
-      if (url.pathname === '/api/datasets/quality' && req.method === 'GET')
+      if (url.pathname === '/api/datasets/rights') {
+        if (req.method === 'GET') return json(res, 200, await rights.status(url.searchParams.get('folder')));
+        if (req.method === 'POST') return json(res, 200, await rights.record(await body(req)));
+      }
+      if (url.pathname === '/api/datasets/quality' && req.method === 'GET') {
+        await bulk.prepare();
         return json(res, 200, await quality.report(url.searchParams.get('folder')));
+      }
       if (url.pathname === '/api/datasets/files' && req.method === 'GET') {
         return json(res, 200, await library.list(url.searchParams.get('folder'), Object.fromEntries(url.searchParams)));
       }
@@ -312,9 +325,19 @@ export function createUfdServer({
         return json(res, 200, await library.move(await body(req)));
       }
       if (url.pathname === '/api/datasets/export' && req.method === 'GET') {
-        const data = await library.list(url.searchParams.get('folder'));
+        const data = await library.list(url.searchParams.get('folder'), {},
+          (state, row) => !isSealedDigest(state, row.sha256));
+        const state = await library.state();
+        const rows = data.records.filter((row) => !isSealedDigest(state, row.sha256));
+        const distribution = url.searchParams.get('distribution') === 'true';
+        const records = distribution ? rows.map((row) => {
+          const provenance = row.provenance;
+          const decision = rights.enforce(state, data.folder, row, 'redistribute',
+            { attribution: Boolean(provenance.creator || provenance.authors?.length) });
+          return { ...row, obligations: decision.obligations };
+        }) : rows;
         res.setHeader('content-disposition', 'attachment; filename="dataset-manifest.json"');
-        return json(res, 200, data);
+        return json(res, 200, { ...data, records });
       }
       if (url.pathname === '/api/datasets/file' && req.method === 'GET') {
         const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'), outsideHoldout);
@@ -354,7 +377,10 @@ export function createUfdServer({
         const data = await manifest(dataDir, url.searchParams.get('folder'));
         if (!data) return json(res, 404, { error: 'No manifest' });
         res.setHeader('content-disposition', 'attachment; filename="manifest.json"');
-        return json(res, 200, data);
+        const state = await library.state();
+        const visible = (row) => !isSealedDigest(state, row.sha256 ?? row.download?.sha256);
+        return json(res, 200, { ...data, records: data.records.filter(visible),
+          ...(data.imports ? { imports: data.imports.map((batch) => ({ ...batch, items: batch.items.filter(visible) })) } : {}) });
       }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(200, {

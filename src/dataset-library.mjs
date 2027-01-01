@@ -55,14 +55,21 @@ function tally(items, field) {
 export function datasetLibrary(dir, catalog) {
   const statePath = join(dir, '.ufd-datasets.json');
   let queue = Promise.resolve();
+  let cached;
+  let signature;
   async function load() {
     try {
-      const info = await lstat(statePath);
+      const info = await lstat(statePath, { bigint: true });
       check(info.isFile() && !info.isSymbolicLink(), 'Invalid dataset library');
+      const stamp = [info.ino, info.mtimeNs, info.ctimeNs, info.size].join(':');
+      if (cached && signature === stamp) return cached;
       const parsed = JSON.parse(await readFile(statePath, 'utf8'));
-      return { ...parsed, splits: parsed.splits ?? {} };
+      signature = stamp;
+      return cached = { ...parsed, splits: parsed.splits ?? {} };
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
+      cached = undefined;
+      signature = undefined;
       return { schemaVersion: 1, memberships: {}, annotations: {}, splits: {} };
     }
   }
@@ -138,12 +145,12 @@ export function datasetLibrary(dir, catalog) {
     check(hash.digest('hex') === digest, 'Stored file failed SHA-256 verification');
     return { path: resolved, digest, bytes: info.size };
   }
-  async function list(folder, filters = {}) {
+  async function list(folder, filters = {}, visible = () => true) {
     folder = await canonical(folder);
     const store = await state();
     const all = (await members(store, folder)).map((item) => ({
       ...describe(item), annotation: revisions(store, item).at(-1) ?? null,
-    }));
+    })).filter((row) => visible(store, row));
     const fields = ['type', 'format', 'license', 'source', 'status'];
     for (const key of fields) check(filters[key] == null ||
       (typeof filters[key] === 'string' && filters[key].length <= 160), 'Invalid filter');

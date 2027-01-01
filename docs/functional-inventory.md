@@ -213,3 +213,14 @@ The first SSH adapter is bounded to a single CPU host, the UFD PNG classifier, a
 | Local manifest with adjacent files | Functional through the import service | Browser accepts ZIP uploads with an optional embedded manifest |
 
 Declared provenance and licenses remain unverified. Existing annotations and shared byte objects survive repeated imports. Quality reports exclude sealed final test contents by digest.
+
+## Dataset rights and SSH safeguards (UH-UFD-006)
+
+| Operation | Availability |
+|---|---|
+| Record a human rights decision and inspect aggregate outcomes | Dataset view and persistent API. Historical manifests stay readable |
+| Training, validation, locked evaluation, redistribution and publication eligibility | Enforced separately. Blind inference still receives neutral inputs |
+| Retention deadlines and deletion marking | Blocks subsequent governed uses. Shared local files and historical records remain available for authorized maintenance |
+| SSH transfer and execution | Pinned provider and scoped approval checked before transfers and launch. Linux agent serializes state transitions and recovers abandoned attempts without replay |
+| Remote cleanup | Confirmed terminal cleanup or cleanup after permission withdrawal while connected. Local verified checkpoints remain available |
+| Publication of models based on external weights | Requires separate verification of the base model's rights |

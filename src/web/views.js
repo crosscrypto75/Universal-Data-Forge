@@ -277,6 +277,71 @@ if (query) {
         });
     }
   }
+  function datasetRights(block, dataset) {
+    const section = el('details');
+    section.append(el('summary', t('Droits et conservation', 'Rights and retention')));
+    const choices = [
+      ['retain', t('Conserver', 'Retain')], ['train', t('Entraîner', 'Train')],
+      ['validate', t('Valider', 'Validate')], ['evaluate', t('Évaluer', 'Evaluate')],
+      ['remote-transfer', t('Transférer via SSH', 'Transfer over SSH')],
+      ['redistribute', t('Redistribuer le dataset', 'Redistribute dataset')],
+      ['publish-model', t('Publier le modèle', 'Publish model')],
+    ];
+    const inputs = choices.map(([id, title]) => {
+      const input = el('input'); input.type = 'checkbox'; input.value = id;
+      const label = el('label', title); label.prepend(input); section.append(label);
+      return input;
+    });
+    const operation = el('select');
+    for (const [value, title] of [['grant', t('Autoriser', 'Grant')], ['deny', t('Refuser', 'Deny')],
+      ['mark-deletion', t('Marquer pour suppression', 'Mark for deletion')]]) {
+      const option = el('option', title); option.value = value; operation.append(option);
+    }
+    const field = (title, type) => {
+      const input = el('input'); input.type = type;
+      const label = el('label', title); label.append(input); section.append(label);
+      return input;
+    };
+    section.append(operation);
+    const reference = field(t('Référence justificative', 'Evidence reference'), 'text');
+    const expires = field(t('Expiration de la permission', 'Permission expiry'), 'date');
+    const retain = field(t('Fin de conservation', 'Retention end'), 'date');
+    const attribution = field(t('Attribution obligatoire', 'Attribution required'), 'checkbox');
+    const personalData = field(t('Données personnelles', 'Personal data'), 'checkbox');
+    const confirmed = field(t('Je confirme cette décision pour les fichiers actuels du dataset',
+      'I confirm this decision for the current dataset files'), 'checkbox');
+    const status = el('ul'); status.setAttribute('aria-live', 'polite');
+    const refresh = async () => {
+      const { counts } = await api('datasets/rights?' + new URLSearchParams({ folder: dataset.folder }));
+      status.replaceChildren(...choices.map(([id, title]) => {
+        const totals = counts[id] ?? {};
+        return el('li', title + ' · ' + (totals.allowed ?? 0) + t(' autorisés · ', ' allowed · ') +
+          (totals['review-required'] ?? 0) + t(' à examiner · ', ' to review · ') +
+          (totals.denied ?? 0) + t(' refusés', ' denied'));
+      }));
+    };
+    const effectiveDate = (value) => value ? value + 'T00:00:00Z' : undefined;
+    const save = button(section, t('Enregistrer la décision', 'Save decision'), async () => {
+      const deletion = operation.value === 'mark-deletion';
+      await api('datasets/rights', { folder: dataset.folder, all: true, confirmed: confirmed.checked,
+        kind: deletion ? 'mark-deletion' : 'statement', effect: operation.value, reference: reference.value,
+        uses: inputs.filter((input) => input.checked).map((input) => input.value),
+        expiresAt: effectiveDate(expires.value), retentionUntil: effectiveDate(retain.value),
+        requiresAttribution: attribution.checked, personalData: personalData.checked });
+      confirmed.checked = false;
+      update();
+      await refresh();
+    }, true);
+    const update = () => {
+      const deletion = operation.value === 'mark-deletion';
+      for (const input of inputs) input.disabled = deletion;
+      save.disabled = !confirmed.checked || reference.value.trim().length < 8 ||
+        (!deletion && !inputs.some((input) => input.checked));
+    };
+    section.addEventListener('input', update);
+    button(section, t('Vérifier les droits', 'Check rights'), refresh);
+    section.append(status); block.append(section);
+  }
   function datasetImport(block, dataset) {
     const details = el('details');
     details.append(el('summary', t('Import ZIP et contrôle qualité', 'ZIP import and quality checks')));
@@ -363,6 +428,7 @@ if (query) {
       ]);
       if (!d) continue;
       if (model.sources.some((s) => s.name === 'Local' && s.enabled)) datasetImport(block, d);
+      datasetRights(block, d);
       button(
         block,
         t('Collecter ici', 'Collect here'),

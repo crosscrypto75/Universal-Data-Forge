@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
 import { createUfdServer } from '../src/web-app.mjs';
+import { zipOf } from '../test-support/import-fixtures.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
@@ -92,15 +93,18 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
       const content = samplePng(categoryIndex, i + 1);
       const name = category + '-' + i + '.png';
       const partition = i < 2 ? 'train' : i === 2 ? 'validation' : 'test';
-      const query = new URLSearchParams({ folder, name, type: 'image' });
-      const response = await fetch(base + '/api/local/import?' + query, {
-        method: 'POST', body: content,
-        headers: { 'content-type': 'application/octet-stream', 'x-ufd-rights': 'private-use' },
-      });
-      assert.equal(response.status, 201, await response.text());
       sample.push({ name, partition, category, digest: digest(content), content });
     }
   }
+  const batchImport = await fetch(base + '/api/local/import-zip?' + new URLSearchParams({ folder }), {
+    method: 'POST', body: zipOf(sample.map(({ name, content: data }) => ({ name, data }))),
+    headers: { 'content-type': 'application/octet-stream', 'x-ufd-rights': 'private-use' },
+  });
+  assert.equal(batchImport.status, 200);
+  assert.equal((await batchImport.json()).counts.imported, sample.length);
+  const quality = await call('datasets/quality?folder=' + folder);
+  assert.equal(quality.summary.files, sample.length);
+  assert.equal(quality.summary.errors, 0);
   const { records } = await call('datasets/files?folder=' + folder);
   const assignments = {};
   for (const { name, partition, category } of sample) {
@@ -119,6 +123,11 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   await call('training/runs', baseInput, 400);
   await call('datasets/split/lock', { folder, id: draft.id, reviewed: true });
   const blind = await call('datasets/split/blind-index?folder=' + folder);
+  for (const path of ['datasets/export', 'manifest']) {
+    const exported = await call(path + '?folder=' + folder);
+    assert.ok(!JSON.stringify(exported).includes('soil-3.png'));
+    assert.equal(exported.records.length, 6);
+  }
   for (const testFile of sample.filter((item) => item.partition === 'test')) {
     const row = records.find((item) => item.title === testFile.name);
     const download = await fetch(base + '/api/datasets/file?' + new URLSearchParams({ folder, id: row.id }));
@@ -149,6 +158,15 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   await call('training/runs', { ...baseInput, compute: { providerId: 'private-server' } }, 400);
   await call('training/runs', { ...baseInput, compute: { maxWallSeconds: 3601 } }, 400);
   const compute = { providerId: 'local', resourceId: 'cpu', maxWallSeconds: 30 };
+  assert.match((await call('training/runs', { ...baseInput, compute }, 400)).error, /rights require review/);
+  const attest = { folder, all: true, confirmed: true, reference: 'Synthetic fixtures owned by test operator', effect: 'grant' };
+  await call('datasets/rights', { ...attest, proof: 'license-claim', uses: ['train'] }, 400);
+  const grant = await call('datasets/rights', { ...attest, uses: ['train', 'validate', 'publish-model'] });
+  assert.equal(grant.affected, sample.length);
+  const scope = await call('datasets/rights?folder=' + folder);
+  assert.equal(scope.counts.train.allowed, sample.length);
+  assert.equal(scope.counts['remote-transfer']['review-required'], sample.length);
+  assert.match((await call('datasets/split/export?folder=' + folder + '&partition=train&distribution=true', undefined, 400)).error, /redistribute/);
   const created = await call('training/runs', { ...baseInput, compute }, 202);
   assert.deepEqual(created.compute, { ...compute, providerVersion: '1' });
   await call('training/runs', baseInput, 400);
@@ -205,6 +223,10 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   await call('workspace', { action: 'dataset', folder: 'Other', name: 'Other' });
   await call('evaluation/runs', { ...request, folder: 'Other' }, 400);
   // A corrupted holdout was never read by training. The authorized evaluator must reject it.
+  assert.match((await call('evaluation/runs', request, 400)).error, /rights require review.*evaluate/);
+  await call('datasets/rights', { ...attest, uses: ['evaluate'] });
+  const publication = await call('training/runs/' + created.id + '/publication');
+  assert.equal(publication.modelSha256, complete.artifact.sha256);
   const badTest = await call('evaluation/runs', request, 202);
   const failedTest = await finishedEvaluation(badTest.id);
   assert.equal(failedTest.status, 'failed');
@@ -329,4 +351,9 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   const denied = await call('evaluation/runs', request, 400);
   assert.match(denied.error, /reference fingerprint/);
   assert.deepEqual(await call('evaluation/runs/' + evaluated.id), evaluated);
+  await call('datasets/rights', { ...attest, uses: ['publish-model'], effect: 'deny' });
+  assert.match((await call('training/runs/' + created.id + '/publication', undefined, 400)).error, /publish-model.*denied/);
+  await call('datasets/rights', { ...attest, kind: 'mark-deletion' });
+  assert.equal((await call('datasets/rights?folder=' + folder)).counts.retain.denied, sample.length);
+  assert.equal(digest(await readFile(trainedFile)), complete.artifact.sha256);
 });

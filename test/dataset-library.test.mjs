@@ -165,6 +165,8 @@ test('annotations, seeded grouping and a blind lock survive restart', async (t) 
   await w.endpoint('datasets/split/export?folder=Field&partition=test', undefined, 400);
   await w.endpoint('datasets/split', options, 400);
   await w.endpoint('datasets/split/lock', { folder: 'Field', id: refreshed.id, reviewed: true }, 400);
+  await w.endpoint('datasets/rights', { folder: 'Field', all: true, confirmed: true, effect: 'grant',
+    reference: 'Synthetic dataset fixture ownership', uses: ['train', 'validate'] });
   await w.endpoint('datasets/membership', { action: 'remove', folder: 'Field', ids: [north] });
   await w.restart();
   assert.deepEqual(await w.endpoint('datasets/split/blind-index?folder=Field'), index);

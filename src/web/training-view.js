@@ -480,6 +480,15 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
         ? t('Télécharger la tête Safetensors', 'Download Safetensors head')
         : run.base ? t('Télécharger l’adaptateur LoRA', 'Download LoRA adapter')
           : t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (run.artifact && run.status === 'complete' && !run.base && !run.pretrained) {
+        const permission = el('p');
+        permission.setAttribute('role', 'status');
+        button(article, t('Vérifier le droit de publication', 'Check publication rights'), async () => {
+          await api('training/runs/' + run.id + '/publication');
+          permission.textContent = t('Droits de publication vérifiés pour ce modèle.', 'Publication rights verified for this model.');
+        });
+        article.append(permission);
+      }
       if (run.base) {
         const recorded = run.metrics.at(-1);
         article.append(el('p', [run.base.id, run.base.revision, run.base.sha256,

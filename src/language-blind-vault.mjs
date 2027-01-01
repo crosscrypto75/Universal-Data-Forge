@@ -25,7 +25,7 @@ function parseCases(bytes, fileId) {
   }
 }
 
-export async function authorizeLanguageTest(library, inputFolder, run) {
+export async function authorizeLanguageTest(library, inputFolder, run, rights) {
   const folder = await library.canonical(inputFolder);
   const state = await library.state();
   const plan = state.splits['folder:' + folder.toLowerCase()];
@@ -35,6 +35,7 @@ export async function authorizeLanguageTest(library, inputFolder, run) {
   const keys = state.answerKeys?.[plan.id];
   check(rows.length > 0 && rows.length <= 64 && Array.isArray(keys) && keys.length === rows.length &&
     plan.blindSeal && blindSeal(plan, keys) === plan.blindSeal, 'Locked text reference fingerprint changed');
+  await rights?.requireRows(folder, rows, 'evaluate');
   const byId = new Map(rows.map((row) => [row.id, row]));
   const cases = [];
   const seen = new Set();
@@ -45,6 +46,7 @@ export async function authorizeLanguageTest(library, inputFolder, run) {
       row.bytes > 0 && row.bytes <= 64 * 1024, 'Locked test contains an unsupported text case');
     seen.add(key.blindId);
     byId.delete(key.itemId);
+    await rights?.requireRows(folder, [row], 'evaluate');
     const parsed = parseCases(await readBlindFile(library, row), key.blindId);
     check(parsed.length && cases.length + parsed.length <= 64, 'Use between 1 and 64 locked text cases');
     cases.push(...parsed);
