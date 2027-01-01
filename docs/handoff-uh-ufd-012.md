@@ -46,3 +46,32 @@ delivered and outside this mission. The fix is the size check before writing don
 - `consistent`: tampering that still loads.
 - `ufdProvenance.check`: what `verified` leaves out (report anomalies, `currentDataset`).
 - `ledgerAnchor`: growth of the ledger and cost of full verification.
+
+## COR-003 corrections (2027-01-02)
+
+Starting commit `1e2c61758a5d9925a382d4a83c3cc73e23b2e485`. Two correction cycles, both used: `5f14bef`
+(DOT-UFD-001 D-012-01 to 03, unreadable evidence, unknown machines, unwritten revocation) and `c646905`
+(first review). Evidence: `ufd-worktrees/cor-003/reproducers`. Authority, benchmarks, provenance and rights
+are simulated in the regression tests.
+
+### Open, from the counter-review of `c646905`; not corrected, arbitration required
+
+- **Medium, introduced by `c646905`:** a result with no valid `artifactSha256` (missing, or upper case) is
+  now `evidence-unavailable`. It cannot be detached, so the revision never qualifies again, and an approved
+  one stops resolving. UFD-008 results carry no file digest: **the host must bind them before attaching.**
+- **Medium, introduced by `c646905`:** if an older `anchor.record` lands after a newer one (remote anchor or
+  several instances), `health()` still says `anchored` while the anchor holds the older head.
+- **Low, introduced:** a concurrent `revoke` refused by the authority can drop the pending protection of
+  another which then fails to write.
+- **Low, introduced:** hardware described only as `{device, provider}`, `{gpus: []}` or `{hardwareId}` no
+  longer pairs; a mandatory `hardwareBound` criterion is then not measured.
+- **Low (older):** a pending revocation written meanwhile by another instance stays listed until restart.
+- `health()` and `anchoring()` describe what this instance last read.
+- A revocation which could not be written is lost when the process ends.
+
+### Contracts for integration
+
+UFD-006 stays the only rights authority (model subjects and `inference` still missing: nothing qualifies on
+real data). UFD-007 stays the provenance authority. UFD-008 results must be bound to the weight digest they
+measured and must name the machine (`hardware.id`, `machine`, `cpu` or `gpu`). UFD-011 references do not
+prove the exported model. UFD-014/015: nothing here reserves or isolates; a promotion is not a deployment.
