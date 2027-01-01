@@ -63,18 +63,39 @@ Third cycle (authorised exceptionally): commit `7442a06`. Another engine is not 
 after `recover()`, a full store also stops `unknown` runs, and the receipt carries the architecture
 version. Tests after it: 220 passed, 0 failed, 3 skipped.
 
-Open, found by the third cycle's counter-review; no fourth cycle:
+## Final targeted correction; COR-002 closed
 
-- **High (the engine-change correction is incomplete; older behaviour):** if the process dies while a
-  checkpoint resume is being checked under another engine, the attempt is recorded with that engine
-  and the old run id is sent to it: it can adopt, then **cancel, an unrelated run**. By reading, a
-  `store-full` on the same write would do the same. Do not resume a checkpoint after changing engine.
-- **Medium:** `cancelExperiment` under another engine returns normally and keeps no cancel request; a
-  lost stop request followed by an engine round trip is not sent again (older).
-- **Medium (older):** `resolveUnknown(..., {notSubmitted: true})` on a run that has an identifier
-  releases its reservation, drops it from provenance and allows a new launch while it may still run.
-- **Medium:** safe stop requests are sequential; one that never answers blocks the others (the
-  loopback client bounds each at 60 s).
+Authorised for the one High defect, start `0b0c1b5`, fix `0a12443`: a checkpoint resume under another
+engine is now refused before an attempt is recorded, a resume records `resumesAttempt`, and a run is
+recognised as this engine's only if every attempt of its resume chain is. Evidence:
+`ufd-worktrees/cor-002-final`. Tests: 221 passed, 0 failed, 3 skipped. No further cycle.
+
+### Open reservations
+
+From the final counter-review:
+
+- **Medium to high (older):** under the same engine, if a resume answer is lost and the request takes
+  effect later, the next poll reads the old `cancelled` status, marks the attempt `interrupted` and
+  releases its reservation. The run then executes unsupervised and another launch is permitted. Shown
+  on a simulated engine with a delayed request.
+- **Low, introduced by `0a12443`:** the refusal of a foreign resume writes no event; only `blocks` and
+  `waiting` show it.
+- **Low (older):** assessment, freeze and final-evaluation authorisation call `verifyArtifact` with the
+  run identifier on whatever engine is current (read only).
+- **Limitation:** a record already damaged by the fixed defect stays `unknown` / `engine-mismatch` even
+  with the original engine back. By reading, the only exit is `resolveUnknown notSubmitted`, with the
+  effect described below; check by hand on both engines first.
+
+Carried from the third cycle, deliberately not corrected:
+
+- **Medium:** `cancelExperiment` under another engine returns normally and keeps no cancel request.
+- **Medium (older):** `resolveUnknown(..., {notSubmitted: true})` on a run with an identifier releases
+  its reservation, drops it from provenance and allows a new launch while it may still run.
+- **Medium:** safe stop requests are sequential; one that never answers blocks the others (the loopback
+  client bounds each at 60 s).
+- **Low to medium (older):** a lost stop request followed by an engine round trip is not sent again.
 - Not run: attempts without a stored context are treated as belonging to any engine; `ENOSPC` is not
   `store-full` and triggers no safe stop; `recover()` stops at the first `store-full`.
 - The binding covers neither the target's folder, split, classes, device nor `parameterNames`.
+
+UFD-010's own reservations are in its handoff.
