@@ -51,3 +51,21 @@ Demonstration, simulated engine: `node demo/experiment-orchestration.mjs`.
 Enforcement only at ticks; no strict cost cap; lock and `recover` rely on process ids (a reused id
 fails closed); the store is not authenticated; real integration covers one engine on CPU only; no load or
 long-duration test was made.
+
+## Corrections (CLAUDE-UFD-COR-002)
+
+Commits `f13efa2`, `92bdb15`. Dot findings C011-01, 02, 03 and T011-04 corrected. Contract changes are
+in `experiment-orchestrator-integration.md`: exactly one validation split; engine binding in the
+approval; `store-full` and `store-nearly-full`. One existing test setup now declares the served
+architecture, its assertions unchanged. Tests with `UFD_SIBLINGS`: 217 passed, 0 failed, 3 skipped.
+
+Open after the second and last allowed cycle:
+
+- **High:** after a restart on another binding, an adapter with `reliableLookup` is still asked `find`;
+  `absent` forgets the original run, which can end in two runs. `ufdTrainingEngine` is not affected
+  (`reliableLookup: false`).
+- The safe stop of a full store ignores runs recorded as `unknown`.
+- The provenance receipt keeps the architecture id, not its version.
+- Not run: the binding covers neither the target's folder, split, classes, device nor
+  `parameterNames`; `engine-mismatch` compares with the current binding and ignores a run that reports
+  no engine.
