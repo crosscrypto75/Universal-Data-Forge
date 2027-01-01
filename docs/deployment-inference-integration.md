@@ -25,12 +25,41 @@ No deployment manager, instance lifecycle, router, request queue or inference re
 - `provenance.check(model)` → `{ status, reference }`. Default: absent. `ufdProvenance` of UFD-012 fits as it is.
 - `access.authorize(client, permission)`: `use`, `inspect`, `administer`, `load`, `stop`, `policy`. The host
   authenticates the client; this module trusts the identifier it is given.
-- `resources`: `reserve({ leaseId, owner, ramBytes, device, vramBytes })`, `release(leaseId, owner)`, atomic.
+- `resources`: `reserve({ leaseId, owner, ramBytes, device, vramBytes, identity })`, `release(leaseId, owner)`, atomic.
+- `minimumIsolation`: a level, or a function giving the present one. Default `restricted-process`.
 - Engine: `capabilities`, `estimate`, `supports`, `load(id, files)`, `status` (`loaded`/`absent`/`unknown`), `health`,
   `unload`, `prepare(item)`, `infer(id, prepared, { signal, parameters })`.
 
 Applications use `discover`, `submit` → `{ requestId, done }`, `status`, `result`, `cancel`. A future local HTTP API
 would map these one to one.
+
+## Stop, reservation and reconciliation
+
+- **Isolation.** The level required is the strictest of the host minimum and the deployment. An unknown level
+  or guarantee refuses. Checked at creation, load, before offering, at acceptance and at each sweep.
+- **Identity of a lease** (`identity`): request (instance), generation, owner, engine, engine version,
+  architecture, model, revision and artifact fingerprint. Same key and same request: replay. Same key,
+  other request: `lease-conflict`. A released key is closed (`lease-closed`).
+- **Lost grant answer:** the instance is `unknown` and keeps its lease until the engine reports nothing loaded.
+- **Stop** reaches the engine even if the store cannot be written; the call then throws, the durable record is
+  stale, the lease is kept, and this process refuses the instance. `sweep()` completes it once writes work.
+- **Deadline** (`stopTimeoutMs`): every engine and release call is bounded. Silence gives `unknown`, never
+  `stopped`. `drain` decides `unknown` once a request has outlived its own timeout.
+- **Release order:** `lease.releasing` receipt (evidence of absence), then the authority, then the closing record.
+  A restart completes an interrupted release from the receipt.
+- **Engine identity:** an instance is only asked about through an engine of the same id, `version` and
+  `provider` (optional engine property).
+- `resolveUnknown` is refused while the engine reports the model loaded.
+
+## Contract expected from UFD-014 and UFD-015
+
+- 014, sole reservation authority: atomic `reserve` with the full `identity`; replay only of an identical
+  request; `release` idempotent, closing the key even if nothing was held (durably, fenced by generation: the
+  reference authority keeps the last 10 000 keys only); a way to read what a key holds to reconcile; one budget
+  for training and inference (UFD-011 still has its own accounting).
+- 015: the attested isolation level behind `capabilities.isolation` and `minimumIsolation`; a bounded stop with
+  identifiable proof of termination, distinct from a stop request, which is what `status` `absent` stands for
+  here. Physical isolation is **not** qualified by this module.
 
 ## Engines
 

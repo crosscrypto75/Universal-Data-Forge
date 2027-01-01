@@ -20,11 +20,17 @@ const empty = (s) => {
 
 export function createDeploymentManager({ store, engines, registry, rights = denyAll.rights,
   provenance = denyAll.provenance, artifacts, resources, access, clock = Date.now, retainResults = 200,
-  stopTimeoutMs = 30_000 }) {
+  stopTimeoutMs = 30_000, minimumIsolation = 'restricted-process' }) {
   ensure(store && registry?.describe && artifacts?.load && resources?.reserve && engines?.length, 'invalid-input');
   const owner = randomUUID();
   const engineById = new Map(engines.map((e) => [e.id, e]));
-  const loading = new Map();
+  const starting = new Map();
+  const pending = new Map();
+  // Last records seen, and refusals which hold even when nothing can be written.
+  const known = new Map();
+  const halted = new Set();
+  const barred = new Map();
+  let last = null;
   const halting = new Map();
   const requests = new Map();
   const queues = new Map();
@@ -37,13 +43,43 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     if (s.events.length > 2000) s.events.splice(0, s.events.length - 2000);
   };
   const change = (work) => store.transaction((s) => work(empty(s)));
-  const read = async () => empty(await store.read());
+  const read = async () => (last = empty(await store.read()));
   const get = (map, id, code) => {
     ensure(typeof id === 'string' && Object.hasOwn(map, id), code, String(id));
     return map[id];
   };
+  /** The engine of an instance, only if it is the very one which was given it. */
+  const engineOf = (i) => {
+    const engine = engineById.get(i.engine);
+    return engine && (i.engineVersion === undefined || engine.version === i.engineVersion) &&
+      (engine.provider ?? null) === (i.provider ?? null) ? engine : null;
+  };
   const reachable = (i) => i.owner === owner ||
     engineById.get(i.engine)?.capabilities.residency !== 'process-memory';
+
+  /** A call which may never answer: `ok` is false for a failure and for silence alike. */
+  async function within(work, ms) {
+    let timer;
+    const answer = await Promise.race([
+      Promise.resolve().then(work).then((value) => ({ ok: true, value }), (error) => ({ ok: false, error })),
+      new Promise((resolve) => { timer = setTimeout(resolve, ms, { ok: false, late: true }); }),
+    ]);
+    clearTimeout(timer);
+    return answer;
+  }
+  const observe = async (engine, id, ms) => {
+    const answer = await within(() => engine.status(id), ms);
+    return answer.ok ? answer.value : 'unknown';
+  };
+
+  const floor = () => {
+    const level = typeof minimumIsolation === 'function' ? minimumIsolation() : minimumIsolation;
+    ensure(ISOLATION.includes(level), 'isolation-unavailable', 'the host minimum is unknown');
+    return ISOLATION.indexOf(level);
+  };
+  /** The strictest of the host's minimum and the deployment's own. An unstated guarantee is none. */
+  const isolated = (engine, config) => ISOLATION.indexOf(engine.capabilities.isolation) >=
+    Math.max(floor(), ISOLATION.indexOf(config.isolation));
   const measure = (instanceId) => {
     if (!metrics.has(instanceId)) metrics.set(instanceId, { succeeded: 0, failed: 0, cancelled: 0, discarded: 0,
       items: 0, inferenceMs: 0, maxInferenceMs: 0, loadMs: null, sampledPeakRssBytes: null });
@@ -56,7 +92,6 @@ export function createDeploymentManager({ store, engines, registry, rights = den
   }
 
   function selectEngine(model, config) {
-    const needed = ISOLATION.indexOf(config.isolation);
     // A stated preference is the only candidate: nothing is substituted for it.
     const candidates = [...engineById.values()].filter((e) => !config.engine || e.id === config.engine)
       .filter((e) => e.supports(model))
@@ -65,9 +100,9 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     // No engine here uses an accelerator.
     ensure(!model.declared.hardware?.minVramBytes || candidates.some((e) => e.capabilities.devices.includes('gpu')),
       'incompatible-hardware');
-    const isolated = candidates.filter((e) => ISOLATION.indexOf(e.capabilities.isolation) >= needed);
-    ensure(isolated.length, 'isolation-unavailable', config.isolation);
-    return isolated[0];
+    const able = candidates.filter((e) => isolated(e, config));
+    ensure(able.length, 'isolation-unavailable', config.isolation);
+    return able[0];
   }
 
   /** The configuration of a deployment never changes: a different one is a different deployment. */
@@ -115,10 +150,18 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     apply?.(instance);
     setState(s, instance, to, detail);
     return structuredClone(instance);
-  });
+  }).then((record) => (known.set(id, record), record));
+  /** Moves only from a state still expected: a late answer does not overwrite what happened since. */
+  const shift = (id, from, to, detail, apply) => change((s) => {
+    const instance = get(s.instances, id, 'unknown-instance');
+    if (!from.includes(instance.state)) return null;
+    apply?.(instance);
+    if (instance.state !== to) setState(s, instance, to, detail);
+    return structuredClone(instance);
+  }).then((record) => (record && known.set(id, record), record));
 
   /** `key` makes a repeated order harmless: it returns the instance already created for it. */
-  async function start(deploymentId, { client, key }) {
+  async function order(deploymentId, { client, key }) {
     await permit(client, 'load');
     token(key, 'key');
     const id = `inst-${digest([deploymentId, key]).slice(0, 24)}`;
@@ -126,73 +169,129 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       const deployment = get(s.deployments, deploymentId, 'unknown-deployment');
       if (s.instances[id]) return { existing: structuredClone(s.instances[id]) };
       ensure(instancesOf(s, deploymentId).length < deployment.limits.maxInstances, 'instance-limit');
-      s.instances[id] = { id, deploymentId, state: 'requested', engine: deployment.engine,
-        revisionId: deployment.revisionId, owner, pid: process.pid, lease: null, startedBy: client, reason: null };
+      s.instances[id] = blank(id, deployment, client);
       note(s, 'instance-requested', { instance: id, client });
-      return { deployment: structuredClone(deployment) };
+      return { deployment: structuredClone(deployment), record: structuredClone(s.instances[id]) };
     });
-    return claim.existing ?? load(id, claim.deployment);
+    if (claim.existing) return { instance: claim.existing, created: false };
+    known.set(id, claim.record);
+    return { instance: await load(id, claim.deployment), created: true };
+  }
+  const start = async (deploymentId, options) => (await order(deploymentId, options)).instance;
+
+  const blank = (id, deployment, client) => {
+    const engine = engineById.get(deployment.engine);
+    return { id, deploymentId: deployment.id, state: 'requested', engine: deployment.engine,
+      engineVersion: engine?.version ?? null, provider: engine?.provider ?? null,
+      revisionId: deployment.revisionId, owner, pid: process.pid, lease: null, startedBy: client, reason: null };
+  };
+
+  /** One load at a time for an instance, whoever asks. */
+  function load(id, deployment) {
+    if (!starting.has(id)) starting.set(id, prepare(id, deployment).finally(() => starting.delete(id)));
+    return starting.get(id);
   }
 
-  async function load(id, deployment) {
+  const current = async (id) => (await read()).instances[id];
+
+  async function prepare(id, deployment) {
     const engine = engineById.get(deployment.engine);
-    const fail = (error, to = 'failed') => advance(id, to, { reason: error.code ?? 'load-failed' },
-      (i) => { i.reason = error.message; });
-    await advance(id, 'validating');
-    const verdict = await authorize(authorities, deployment);
-    if (verdict.verdict !== 'authorized') {
-      await advance(id, 'blocked', { verdict: verdict.verdict }, (i) => { i.reason = verdict.reasons.join(', '); });
+    const fail = async (error) => (await shift(id, ['validating', 'loading'], 'failed',
+      { reason: error.code ?? 'load-failed' }, (i) => { i.reason = error.message; })) ?? current(id);
+    const cut = async (verdict, reasons) => {
+      await shift(id, ['validating', 'loading'], 'blocked', { verdict }, (i) => { i.reason = reasons.join(', '); });
       return halt(id);
-    }
+    };
+    if (!await shift(id, ['requested', 'waiting'], 'validating')) return current(id);
+    const verdict = await authorize(authorities, deployment);
+    if (verdict.verdict !== 'authorized') return cut(verdict.verdict, verdict.reasons);
     if (!engine?.supports(verdict.model)) return fail({ code: 'incompatible-engine', message: 'engine' });
+    if (!isolated(engine, deployment)) return fail({ code: 'isolation-unavailable', message: 'host minimum' });
     const needed = verdict.model.declared.hardware?.minRamBytes;
     const estimate = engine.estimate({ model: verdict.model, concurrency: deployment.limits.maxConcurrent });
     const ramBytes = estimate.ramBytes === null ? null : Math.max(estimate.ramBytes, needed ?? 0);
-    // The intent carries the lease id before it is taken, so a crash cannot orphan it unnoticed.
-    await change((s) => { s.instances[id].lease = { id, ramBytes, basis: estimate.basis }; });
-    const order = { leaseId: id, owner: `inference:${id}`, ramBytes };
-    let grant = await resources.reserve(order);
-    for (const idleId of grant.granted ? [] : await evictable(deployment)) {
-      await change((s) => note(s, 'eviction', { instance: idleId, for: id }));
-      await halt(idleId);
-      grant = await resources.reserve(order);
-      if (grant.granted) break;
+    // Everything the capacity is held for. A lease is never reused for anything else.
+    const identity = { request: id, generation: 1, owner, engine: engine.id, engineVersion: engine.version,
+      architecture: verdict.model.declared.architecture ?? null, model: deployment.modelId,
+      revision: deployment.revisionId,
+      fingerprint: digest((verdict.model.artifacts ?? []).map((a) => [a.role, a.sha256 ?? null])) };
+
+    const done = await holding(id, () => acquire(id, deployment, engine, verdict.model,
+      { id, ramBytes, basis: estimate.basis, identity }));
+    const instance = await current(id);
+    if (done?.failed) return done.failed;
+    if (instance.state !== 'loading') {
+      // Stopped or cut meanwhile: what arrived late is taken down again.
+      if (!FINAL.includes(instance.state) && (instance.stop || halted.has(id))) return halt(id);
+      return instance;
     }
-    if (!grant.granted)
-      return advance(id, 'waiting', { reason: grant.reason }, (i) => { i.lease = null; i.reason = grant.reason; });
-    await advance(id, 'loading');
-    const began = clock();
-    // A stop ordered meanwhile waits for this, so that nothing is loaded after its own unload.
-    let loaded;
-    loading.set(id, new Promise((resolve) => { loaded = resolve; }));
-    const finished = () => { loaded(); loading.delete(id); };
-    try {
-      const files = await artifacts.load(verdict.model, engine.capabilities.maxModelBytes);
-      await engine.load(id, files, verdict.model);
-    } catch (error) {
-      finished();
-      const current = (await read()).instances[id];
-      if (current.state !== 'loading') return halting.get(id) ?? current;
-      if (error.unknown) return fail(error, 'unknown');
-      await engine.unload(id).catch(() => {});
-      // Capacity is given back only once the engine confirms it holds nothing.
-      if (await engine.status(id).catch(() => 'unknown') !== 'absent') return fail(error, 'unknown');
-      await release(id);
-      return fail(error);
-    }
-    finished();
-    const current = (await read()).instances[id];
-    if (current.state !== 'loading') return halting.get(id) ?? current;
     // Checked again before the model is offered: it may have been revoked while loading.
     const after = await authorize(authorities, deployment);
-    if (after.verdict !== 'authorized') {
-      await advance(id, 'blocked', { verdict: after.verdict }, (i) => { i.reason = after.reasons.join(', '); });
-      return halt(id);
-    }
-    measure(id).loadMs = clock() - began;
+    if (after.verdict !== 'authorized') return cut(after.verdict, after.reasons);
+    if (!isolated(engine, deployment)) return cut('denied', ['isolation']);
+    measure(id).loadMs = done.loadMs;
     // A person's order that passed every check is what lifts a suspension.
     await change((s) => { s.deployments[deployment.id].suspended = null; });
-    return advance(id, 'ready', {}, (i) => { i.reason = null; });
+    barred.delete(deployment.id);
+    return (await shift(id, ['loading'], 'ready', {}, (i) => { i.reason = null; })) ?? halt(id);
+  }
+
+  /** Marks an operation which a stop has to wait for: a grant or a load on its way. */
+  async function holding(id, work) {
+    let done;
+    pending.set(id, new Promise((resolve) => { done = resolve; }));
+    try { return await work(); } finally {
+      done();
+      pending.delete(id);
+    }
+  }
+
+  async function acquire(id, deployment, engine, model, lease) {
+    // The intent carries the lease before it is taken, so a crash cannot orphan it unnoticed.
+    const intended = await change((s) => {
+      if (s.instances[id].state !== 'validating' || halted.has(id)) return false;
+      s.instances[id].lease = lease;
+      return true;
+    });
+    if (!intended) return null;
+    const request = { leaseId: id, owner: `inference:${id}`, ramBytes: lease.ramBytes, identity: lease.identity };
+    let grant;
+    try {
+      grant = await resources.reserve(request);
+      for (const idleId of grant.granted ? [] : await evictable(deployment)) {
+        await change((s) => note(s, 'eviction', { instance: idleId, for: id }));
+        await halt(idleId);
+        grant = await resources.reserve(request);
+        if (grant.granted) break;
+      }
+    } catch {
+      // A lost answer is not a refusal: the lease stays accounted until it is reconciled.
+      await shift(id, ['validating', 'stopping'], 'unknown', { reason: 'reservation-unconfirmed' });
+      return null;
+    }
+    if (!grant.granted) {
+      await change((s) => { s.instances[id].lease = null; });
+      await shift(id, ['validating'], 'waiting', { reason: grant.reason }, (i) => { i.reason = grant.reason; });
+      return null;
+    }
+    if (!await shift(id, ['validating'], 'loading')) return null;
+    const began = clock();
+    try {
+      const files = await artifacts.load(model, engine.capabilities.maxModelBytes);
+      if (halted.has(id)) return null;
+      await engine.load(id, files, model);
+    } catch (error) {
+      if ((await current(id)).state !== 'loading') return null;
+      const failed = async (to) => ({ failed: await shift(id, ['loading'], to,
+        { reason: error.code ?? 'load-failed' }, (i) => { i.reason = error.message; }) });
+      if (error.unknown) return failed('unknown');
+      await within(() => engine.unload(id), stopTimeoutMs);
+      // Capacity is given back only once the engine confirms it holds nothing.
+      if (await observe(engine, id, stopTimeoutMs) !== 'absent' || !await giveBack(id, 'engine-absent'))
+        return failed('unknown');
+      return failed('failed');
+    }
+    return { loadMs: clock() - began };
   }
 
   /** Idle instances of deployments that allow it and rank lower: lowest priority first, then by id. */
@@ -206,9 +305,19 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     }).sort((a, b) => rank(a) - rank(b) || compare(a.id, b.id)).map((i) => i.id);
   }
 
-  async function release(id) {
-    await resources.release(id, `inference:${id}`);
+  /** Proof of absence is recorded first, the capacity returned next, the record closed last. */
+  async function giveBack(id, evidence) {
+    const held = await change((s) => {
+      const lease = s.instances[id].lease;
+      if (lease) lease.releasing ??= { evidence, at: now() };
+      return Boolean(lease);
+    });
+    if (!held) return true;
+    // `false` from the authority means it holds nothing: an earlier release had succeeded.
+    const answer = await within(() => resources.release(id, `inference:${id}`), stopTimeoutMs);
+    if (!answer.ok) return false;
     await change((s) => { s.instances[id].lease = null; });
+    return true;
   }
 
   const queueOf = (id) => {
@@ -253,33 +362,45 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     return halting.get(id);
   }
 
+  const OPEN = ['requested', 'validating', 'waiting', 'loading', 'ready', 'busy', 'draining', 'blocked',
+    'stopping', 'unknown'];
+  const doubt = async (id, reason) => (await shift(id, OPEN, 'unknown', { reason })) ?? current(id);
+
+  /** Takes the instance down whether or not that can be written. Capacity needs the writing. */
   async function shutDown(id) {
-    const state = await read();
-    const instance = get(state.instances, id, 'unknown-instance');
-    if (FINAL.includes(instance.state)) return instance;
+    const instance = await read().then((s) => s.instances[id], () => known.get(id));
+    ensure(instance, 'unknown-instance', id);
+    if (FINAL.includes(instance.state) && !instance.lease) return instance;
     ensure(reachable(instance), 'not-owner', 'held by another manager: recover() once it has ended');
-    const engine = engineById.get(instance.engine);
-    // Nothing has been handed to the engine before loading.
-    if (['requested', 'validating', 'waiting'].includes(instance.state)) return advance(id, 'stopped');
-    if (instance.state !== 'stopping') await advance(id, 'stopping');
+    halted.add(id);
     interrupt(id, 'instance-stopping', { running: true });
-    let timer;
-    const released = await Promise.race([
-      Promise.all([loading.get(id), ...[...queueOf(id).running].map((r) => r.done)]).then(() => true),
-      new Promise((resolve) => { timer = setTimeout(resolve, stopTimeoutMs, false); }),
-    ]);
-    clearTimeout(timer);
-    // An engine that does not hand back control keeps its capacity.
-    if (!released) return advance(id, 'unknown', { reason: 'stop-timeout' });
-    try { await engine.unload(id); } catch { /* the status below decides */ }
-    const observed = await engine.status(id).catch(() => 'unknown');
-    if (observed !== 'absent') {
-      // A stop asked for is not a stop done.
-      if (observed === 'unknown') return advance(id, 'unknown', { reason: 'stop-unconfirmed' });
-      return (await read()).instances[id];
+    // Nothing has been handed to the engine or asked of the authority.
+    if (['requested', 'validating', 'waiting'].includes(instance.state) && !instance.lease && !pending.has(id))
+      return (await shift(id, ['requested', 'validating', 'waiting'], 'stopped')) ?? current(id);
+    // The intent is kept for a restart; failing to keep it does not delay the stop.
+    const intend = () => shift(id, OPEN, 'stopping', {}, (i) => { i.stop ??= { at: now() }; });
+    await intend().catch(() => {});
+
+    const deadline = Date.now() + stopTimeoutMs;
+    const left = () => Math.max(10, deadline - Date.now());
+    const engine = engineOf(instance);
+    const quiet = await within(() => Promise.all([pending.get(id), ...[...queueOf(id).running].map((r) => r.done)]),
+      left());
+    if (!quiet.ok) {
+      // An engine that does not hand back control is still asked to let go, and keeps its capacity.
+      if (engine) within(() => engine.unload(id), stopTimeoutMs);
+      return doubt(id, 'stop-timeout');
     }
-    await release(id);
-    return advance(id, 'stopped');
+    // Another engine is neither asked nor believed about this instance.
+    if (!engine) return doubt(id, 'engine-mismatch');
+    const unload = await within(() => engine.unload(id), left());
+    const observed = await observe(engine, id, left());
+    // A stop asked for is not a stop done, and silence past the deadline says nothing.
+    if (observed === 'unknown' || (unload.late && observed !== 'absent')) return doubt(id, 'stop-unconfirmed');
+    if (observed !== 'absent') return current(id);
+    await intend();
+    if (!await giveBack(id, 'engine-absent')) return doubt(id, 'release-unconfirmed');
+    return (await shift(id, ['stopping', 'unknown'], 'stopped')) ?? current(id);
   }
 
   async function stop(id, { client }) {
@@ -287,8 +408,27 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     return halt(id);
   }
 
+  /** Every stop is attempted, whatever becomes of the others. */
+  async function together(tasks) {
+    const failed = (await Promise.allSettled(tasks)).find((r) => r.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+
+  /** Until every accepted request has answered or run past its own deadline. */
+  async function settled(id) {
+    const queue = queueOf(id);
+    for (;;) {
+      const open = [...queue.running, ...queue.waiting].filter((r) => !r.late);
+      if (!open.length) return;
+      await Promise.all(open.map((r) => Promise.race([r.done, r.overdue])));
+    }
+  }
+
   /** Cuts service as soon as a deployment is no longer authorised. */
   async function block(deployment, verdict) {
+    // Refused here from now on, even if the suspension cannot be written.
+    barred.set(deployment.id, verdict.verdict);
+    let unwritten = null;
     const ids = await change((s) => {
       s.deployments[deployment.id].suspended = { verdict: verdict.verdict, reasons: verdict.reasons, at: now() };
       const affected = instancesOf(s, deployment.id).filter((i) => reachable(i) && !['blocked', 'stopping'].includes(i.state));
@@ -297,41 +437,60 @@ export function createDeploymentManager({ store, engines, registry, rights = den
         setState(s, instance, 'blocked', { verdict: verdict.verdict });
       }
       note(s, 'authorization-lost', { deployment: deployment.id, verdict: verdict.verdict, reasons: verdict.reasons });
-      return instancesOf(s, deployment.id).filter((i) => reachable(i) && i.state === 'blocked').map((i) => i.id);
+      return instancesOf(s, deployment.id).filter((i) => reachable(i)).map((i) => i.id);
+    }).catch((error) => {
+      unwritten = error;
+      return [...known.values()].filter((i) => i.deploymentId === deployment.id && !FINAL.includes(i.state) &&
+        reachable(i)).map((i) => i.id);
     });
-    for (const id of ids) {
-      const drains = deployment.onRevocation === 'drain';
+    const drains = deployment.onRevocation === 'drain';
+    await together(ids.map(async (id) => {
       interrupt(id, verdict.verdict, { running: !drains });
-      // Draining is bounded by the timeouts of the accepted requests.
-      if (drains) await Promise.all([...queueOf(id).running].map((r) => r.done));
+      if (drains) await settled(id);
       await halt(id);
-    }
+    }));
+    if (unwritten) throw unwritten;
   }
 
   /** Call periodically and on every revocation event. The time between calls is the residual window. */
   async function sweep() {
-    const state = await read();
-    for (const deployment of Object.values(state.deployments)) {
-      const live = instancesOf(state, deployment.id).filter((i) => i.owner === owner);
+    // With an unreadable store, what was last seen is still watched.
+    const state = await read().catch((error) => {
+      if (!last) throw error;
+      return last;
+    });
+    const loads = [];
+    await together(Object.values(state.deployments).map(async (deployment) => {
+      const live = instancesOf(state, deployment.id).filter((i) => i.owner === owner || (i.stop && reachable(i)));
       let verdict = await authorize(authorities, deployment);
       if (verdict.verdict === 'authorized') {
         try { await artifacts.verify(verdict.model); } catch { verdict = { verdict: 'denied', reasons: ['integrity'] }; }
       }
+      const engine = engineById.get(deployment.engine);
+      if (verdict.verdict === 'authorized' && !(engine && isolated(engine, deployment)))
+        verdict = { verdict: 'denied', reasons: ['isolation'] };
       if (verdict.verdict !== 'authorized') {
         if (live.length || !deployment.suspended) await block(deployment, verdict);
+        return;
       }
-      else for (const i of live) {
-        if (i.state === 'waiting') await load(i.id, deployment);
-        else if (i.state === 'unknown') {
-          if (await engineById.get(i.engine).status(i.id).catch(() => 'unknown') === 'absent') await halt(i.id);
+      await together(live.map(async (i) => {
+        if (i.stop || halted.has(i.id)) {
+          if (i.state !== 'unknown') return halt(i.id);
         }
-        else if (i.state === 'blocked' || i.state === 'stopping') await halt(i.id);
-        else if (SERVING.includes(i.state) && !await engineById.get(i.engine).health(i.id)) {
-          await advance(i.id, 'unknown', { reason: 'health-check' });
+        if (i.state === 'waiting') return loads.push([i.id, deployment]);
+        if (i.state === 'unknown') {
+          const held = engineOf(i);
+          if (held && await observe(held, i.id, stopTimeoutMs) === 'absent') await halt(i.id);
+        } else if (i.state === 'blocked' || i.state === 'stopping') await halt(i.id);
+        else if (SERVING.includes(i.state)) {
+          const answer = await within(() => engineOf(i).health(i.id), stopTimeoutMs);
+          if (answer.ok && answer.value) return;
+          await shift(i.id, SERVING, 'unknown', { reason: 'health-check' });
           interrupt(i.id, 'engine-unhealthy', { running: true });
         }
-      }
-    }
+      }));
+    }));
+    for (const [id, deployment] of loads) await load(id, deployment);
   }
 
   async function chooseTarget(state, target) {
@@ -346,7 +505,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       .filter((d) => d.revisionId === target.revisionId && instancesOf(state, d.id).some((i) => SERVING.includes(i.state)))
       .map((d) => d.id).sort(compare)[0];
     const deployment = get(state.deployments, deploymentId ?? '', 'unavailable');
-    const ready = instancesOf(state, deployment.id).filter((i) => SERVING.includes(i.state) && i.owner === owner)
+    const ready = instancesOf(state, deployment.id).filter((i) => SERVING.includes(i.state) && i.owner === owner &&
+      !halted.has(i.id))
       .sort((a, b) => queueOf(a.id).waiting.length + queueOf(a.id).running.size -
         queueOf(b.id).waiting.length - queueOf(b.id).running.size || compare(a.id, b.id));
     return { deployment, instance: ready[0] };
@@ -363,15 +523,18 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     let { deployment, instance } = await chooseTarget(state, input.target);
     let fallback;
     let verdict = await authorize(authorities, deployment);
+    if (verdict.verdict === 'authorized' && !isolated(engineById.get(deployment.engine), deployment))
+      verdict = { verdict: 'denied', reasons: ['isolation'] };
     if (verdict.verdict !== 'authorized') {
-      const cut = block(deployment, verdict);
+      // The refusal stands whether or not the cut can be written.
+      const cut = block(deployment, verdict).catch(() => {});
       // A new request is refused at once, even while accepted ones are still draining.
       if (deployment.onRevocation === 'abort') await cut;
-      else cut.catch(() => {});
       // Never a way around a refusal.
       ensure(false, 'not-authorised', `${verdict.verdict}: ${verdict.reasons}`);
     }
-    ensure(!deployment.suspended, 'suspended', deployment.suspended?.verdict);
+    ensure(!deployment.suspended && !barred.has(deployment.id), 'suspended',
+      deployment.suspended?.verdict ?? barred.get(deployment.id));
     if (!instance && deployment.loadOnDemand && !instancesOf(state, deployment.id).length) {
       const started = await load(await claimOnDemand(deployment, client), deployment);
       if (SERVING.includes(started.state)) instance = started;
@@ -386,7 +549,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       ({ deployment, instance } = other);
       verdict = second;
     }
-    ensure(instance && SERVING.includes(instance.state) && instance.owner === owner, 'unavailable');
+    ensure(instance && SERVING.includes(instance.state) && instance.owner === owner && !halted.has(instance.id) &&
+      !barred.has(deployment.id), 'unavailable');
 
     const engine = engineById.get(instance.engine);
     const items = input.items;
@@ -413,7 +577,11 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       trace: { deployment: deployment.digest, engine: `${engine.id}@${engine.version}`, simulated: engine.simulated,
         references: verdict.references } };
     request.done = new Promise((resolve) => { request.resolve = resolve; });
+    let expire;
+    request.overdue = new Promise((resolve) => { expire = resolve; });
     request.timer = setTimeout(() => {
+      request.late = true;
+      expire();
       request.abortReason ??= 'timeout';
       const index = queue.waiting.indexOf(request);
       if (index >= 0) {
@@ -432,8 +600,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     const id = `inst-${digest([deployment.id, 'on-demand', randomUUID()]).slice(0, 24)}`;
     await change((s) => {
       ensure(!instancesOf(s, deployment.id).length, 'unavailable', 'an instance is being prepared');
-      s.instances[id] = { id, deploymentId: deployment.id, state: 'requested', engine: deployment.engine,
-        revisionId: deployment.revisionId, owner, pid: process.pid, lease: null, startedBy: client, reason: null };
+      s.instances[id] = blank(id, deployment, client);
+      known.set(id, structuredClone(s.instances[id]));
       note(s, 'instance-requested', { instance: id, client, onDemand: true });
     });
     return id;
@@ -606,63 +774,82 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     ensure(verdict.verdict === 'authorized', 'not-authorised', `${verdict.verdict}: ${verdict.reasons}`);
     await artifacts.verify(verdict.model);
     const old = () => read().then((s) => instancesOf(s, oldId).filter((i) => i.owner === owner));
-    let instance = await start(deploymentId, { client, key });
+    let { instance, created } = await order(deploymentId, { client, key });
     let interrupted = false;
-    if (instance.state === 'waiting' && stopFirst) {
-      for (const i of await old()) await drain(i.id, { client });
-      interrupted = true;
-      instance = await load(instance.id, next);
+    try {
+      if (instance.state === 'waiting' && stopFirst) {
+        for (const i of await old()) await drain(i.id, { client });
+        interrupted = true;
+        instance = await load(instance.id, next);
+      }
+      ensure(SERVING.includes(instance.state), 'replacement-failed', `${instance.state}: ${instance.reason}; ` +
+        'the route is unchanged' + (interrupted ? ' and the previous instance was already stopped' : ''));
+      await setRoute(route, deploymentId, { client, expected: oldId });
+    } catch (error) {
+      // Only what this order created is taken back, and never from under a route which now uses it.
+      const used = await read().then((s) => Object.values(s.routes).includes(deploymentId), () => false);
+      if (created && !used) await halt(instance.id).catch(() => {});
+      throw error;
     }
-    if (!SERVING.includes(instance.state)) {
-      if (!FINAL.includes(instance.state)) await halt(instance.id);
-      ensure(false, 'replacement-failed', `${instance.state}: ${instance.reason}; the route is unchanged` +
-        (interrupted ? ' and the previous instance was already stopped' : ''));
-    }
-    await setRoute(route, deploymentId, { client, expected: oldId });
     for (const i of await old()) await drain(i.id, { client });
     return { route, from: oldId, to: deploymentId, instanceId: instance.id, interrupted };
   }
 
-  /** Takes no new request, lets the accepted ones finish, then stops. */
+  /** Takes no new request, lets the accepted ones finish or expire, then stops. */
   async function drain(id, { client }) {
     await permit(client, 'stop');
     await change((s) => {
       const instance = get(s.instances, id, 'unknown-instance');
       if (SERVING.includes(instance.state)) setState(s, instance, 'draining', { client });
+    }).catch((error) => {
+      if (error.name === 'DeploymentError' && error.code === 'unknown-instance') throw error;
+      halted.add(id);
     });
-    const queue = queueOf(id);
-    while (queue.waiting.length || queue.running.size)
-      await Promise.all([...queue.running, ...queue.waiting].map((r) => r.done));
+    await settled(id);
+    const instance = await current(id);
+    // A request which outlived its deadline is still with the engine: decide now, reconcile later.
+    if (queueOf(id).running.size && !FINAL.includes(instance.state)) {
+      halted.add(id);
+      interrupt(id, 'instance-stopping', { running: true });
+      await shift(id, OPEN, 'stopping', {}, (i) => { i.stop ??= { at: now() }; }).catch(() => {});
+      const engine = engineOf(instance);
+      if (engine) within(() => engine.unload(id), stopTimeoutMs);
+      return doubt(id, 'drain-timeout');
+    }
     return halt(id);
   }
 
   /** After a restart. Nothing is started again; capacity is freed only with evidence of absence. */
   async function recover() {
     const state = await read();
-    for (const i of Object.values(state.instances)) {
-      if (FINAL.includes(i.state) || i.owner === owner) continue;
-      const engine = engineById.get(i.engine);
+    for (const i of Object.values(state.instances)) known.set(i.id, i);
+    await together(Object.values(state.instances).map(async (i) => {
+      if (i.owner === owner || (FINAL.includes(i.state) && !i.lease)) return;
+      const engine = engineOf(i);
+      const external = engine && engine.capabilities.residency !== 'process-memory';
       // A model held in the memory of a process ends with it. Anything else has to be asked.
-      const gone = engine?.capabilities.residency === 'process-memory'
-        ? !alive(i.pid)
-        : await engine?.status(i.id).catch(() => 'unknown') === 'absent';
-      if (gone) {
-        await resources.release(i.id, `inference:${i.id}`);
+      const gone = Boolean(i.lease?.releasing) || (engine ? (external
+        ? await observe(engine, i.id, stopTimeoutMs) === 'absent' : !alive(i.pid)) : false);
+      if (!gone) {
+        if (FINAL.includes(i.state)) return;
+        if (i.stop && external) return halt(i.id);
         await change((s) => {
-          const current = s.instances[i.id];
-          current.lease = null;
-          current.reason = 'interrupted';
-          const from = current.state;
-          current.state = 'stopped';
-          note(s, 'recovered', { instance: i.id, from, to: 'stopped', evidence: 'engine-absent' });
+          const held = s.instances[i.id];
+          if (held.state === 'unknown') return;
+          note(s, 'recovered', { instance: i.id, from: held.state, to: 'unknown' });
+          held.state = 'unknown';
         });
-      } else if (i.state !== 'unknown') await change((s) => {
-        const current = s.instances[i.id];
-        const from = current.state;
-        current.state = 'unknown';
-        note(s, 'recovered', { instance: i.id, from, to: 'unknown' });
+        return;
+      }
+      if (!await giveBack(i.id, 'engine-absent')) return;
+      await change((s) => {
+        const held = s.instances[i.id];
+        if (FINAL.includes(held.state)) return;
+        held.reason = 'interrupted';
+        note(s, 'recovered', { instance: i.id, from: held.state, to: 'stopped', evidence: 'engine-absent' });
+        held.state = 'stopped';
       });
-    }
+    }));
   }
 
   /** A person states that an instance no longer exists, with the reason for saying so. */
@@ -670,12 +857,15 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     await permit(client, 'administer');
     ensure(typeof evidence === 'string' && evidence.trim().length >= 8 && evidence.length <= 500, 'invalid-input',
       'evidence');
-    await change((s) => {
-      const instance = get(s.instances, id, 'unknown-instance');
-      ensure(instance.state === 'unknown', 'invalid-transition', instance.state);
-      note(s, 'resolved', { instance: id, client, evidence });
-    });
-    await release(id);
+    const instance = get((await read()).instances, id, 'unknown-instance');
+    ensure(instance.state === 'unknown', 'invalid-transition', instance.state);
+    ensure(!pending.has(id), 'invalid-transition', 'an operation is still under way');
+    const engine = engineOf(instance);
+    // A statement cannot erase a model the engine itself still reports.
+    ensure(!engine || !reachable(instance) || await observe(engine, id, stopTimeoutMs) !== 'loaded',
+      'still-loaded', 'the engine reports it loaded: stop it');
+    await change((s) => note(s, 'resolved', { instance: id, client, evidence }));
+    if (!await giveBack(id, 'person')) return doubt(id, 'release-unconfirmed');
     return advance(id, 'stopped', { by: client });
   }
 

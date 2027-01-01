@@ -7,6 +7,9 @@ const MiB = 1024 ** 2;
 const SIDE = 12;
 const FEATURES = SIDE * SIDE * 3;
 
+// The one architecture this kernel computes. A model which states none is judged on its shape.
+const linear = (m) => [undefined, 'linear', 'ufd-cpu-png'].includes(m.declared.architecture);
+
 /** REAL engine: the restricted CPU process of UFD blind evaluation, for `ufd-cpu-png` models. */
 export function cpuPngEngine() {
   const loaded = new Map();
@@ -22,8 +25,9 @@ export function cpuPngEngine() {
     // An estimate: one child of at most 48 MiB of heap for each request running at once.
     estimate: ({ concurrency = 1 }) => ({ ramBytes: 128 * MiB * concurrency, basis: 'estimate' }),
     supports: (m) => m.declared.framework === 'ufd-cpu-png' && m.declared.format === 'ufd-json' &&
-      String(m.declared.softwareVersion) === protocol.engineVersion,
-    async load(instanceId, files) {
+      String(m.declared.softwareVersion) === protocol.engineVersion && linear(m),
+    async load(instanceId, files, model) {
+      ensure(!model || linear(model), 'load-failed', 'architecture');
       const weights = files.find((f) => f.role === 'weights');
       ensure(weights, 'load-failed', 'no weights');
       let parsed;

@@ -40,6 +40,8 @@ export async function setup({ behaviour, capabilities, budget = { ramBytes: 100 
     artifacts: localArtifacts({ models: root }),
     resources: budgetResourceAuthority({ budget }),
     access: { authorize: async (client, permission) => GRANTS[client]?.includes(permission) === true },
+    // The simulated engine runs nothing; only a test host accepts it in process.
+    minimumIsolation: 'in-process',
     ...options,
   };
   const manager = createDeploymentManager(deps);
