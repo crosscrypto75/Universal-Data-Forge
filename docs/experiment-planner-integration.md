@@ -9,6 +9,7 @@ UFD modules. It plans and advises. It does not execute, stop, persist, spend or 
 | --- | --- |
 | `planCampaign({ manifest, splitAuthority, ports?, suggestions?, previous?, sealed? })` | experiments with `planned`, `deferred` or `rejected`, budget summary, `approvalRequired` |
 | `createCampaign(plan)`, `transition`, `transitionExperiment`, `confirm` | new campaign records |
+| `attemptsOf(record, id)` | number of starts of an experiment |
 | `campaignOutcome(record)` | counts and `not-completed`, `nothing-run`, `no-success`, `unconfirmed`, `partial`, `confirmed-with-unverified-reuse`, `all-confirmed` |
 | `evaluateStopping({ manifest, plan, results, sealed? })` | `continue`, `stop` or `human-review`, always `applied: false` |
 | `resumePlan({ record, plan, results?, maxAttempts?, sealed? })` | one action per experiment, `autoStart: false` |
@@ -62,6 +63,22 @@ carries the planner's margin only.
 `{ experimentId, stage, evaluationSha256, status, epochs: [{epoch, metrics}], elapsedSeconds?,
 cost?, failure? }` for stopping; `{ experimentId, fingerprint, stage, evaluationSha256,
 artifactSha256, artifactVerified, checkpointSha256? }` for resumption.
+
+## Declared, observed, reconciliation, launch
+
+- `state` is what the planner declares. `confirm` records what a provider observed, with the attempt it
+  is about (`report.attempt`, by default the latest). No transition erases it. A report about an older
+  attempt than the one observed is ignored.
+- A success counts (`campaignOutcome`, `freezeCandidates`) only if observed for the latest attempt.
+- Each `resumePlan` item also gives `declared`, `observed {state, attempt, current}`, `reconciliation`
+  (`required`, `not-required`) and `mayLaunch`. A host must not launch when `mayLaunch` is false,
+  whatever the action: an attempt that ran and was not seen to end may still be running.
+- A provider that cannot tell its attempts apart must pass no late report, or give `attempt`.
+
+## Validation splits and UFD-011
+
+This planner builds plans with several validation splits; UFD-011 accepts exactly one and refuses the
+others (`invalid-plan`). A campaign meant for UFD-011 must declare one validation split.
 
 ## Obligations of the orchestrator (Codex)
 

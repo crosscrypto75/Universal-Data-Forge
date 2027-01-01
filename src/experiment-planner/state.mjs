@@ -57,19 +57,35 @@ export function transitionExperiment(record, id, to, event) {
     'invalid-transition', `${current.state} -> ${to}`);
   ensure(to !== 'running' || record.state === 'running', 'invalid-transition', 'campaign is not running');
   return { ...record,
-    // A new attempt is not covered by what a provider confirmed about an earlier one.
-    experiments: record.experiments.map((x) => (x.id === id
-      ? { ...x, state: to, ...(to === 'ready' ? { confirmed: null } : {}) } : x)),
+    // The declared state only: what a provider observed is never erased by it.
+    experiments: record.experiments.map((x) => (x.id === id ? { ...x, state: to } : x)),
     history: [...record.history, { ...stamp(event), experimentId: id, from: current.state, to }] };
 }
 
-/** A provider's report is recorded beside the declared state, never over it. */
+/** How many times this experiment was started. Resuming a paused one is not a new attempt. */
+export const attemptsOf = (record, id) =>
+  record.history.filter((h) => h.experimentId === id && h.from === 'ready' && h.to === 'running').length;
+
+/** Whether the last observation is about the latest attempt rather than an earlier one. */
+export const observedCurrent = (record, experiment) =>
+  Boolean(experiment.confirmed) && (experiment.confirmed.attempt ?? 0) >= attemptsOf(record, experiment.id);
+
+/**
+ * A provider's report is recorded beside the declared state, never over it. It is about the latest
+ * attempt unless `report.attempt` says otherwise; a report about an older attempt than the one already
+ * observed is ignored.
+ */
 export function confirm(record, report) {
   const states = ['running', 'completed', 'failed', 'cancelled', 'unknown'];
   ensure(record.experiments.some((x) => x.id === report.experimentId) && states.includes(report.state),
     'invalid-input', 'confirmation');
+  const latest = attemptsOf(record, report.experimentId);
+  const attempt = report.attempt ?? latest;
+  ensure(Number.isInteger(attempt) && attempt >= 0 && attempt <= latest, 'invalid-input', 'attempt');
+  const previous = record.experiments.find((x) => x.id === report.experimentId).confirmed;
+  if (previous && (previous.attempt ?? 0) > attempt) return record;
   const confirmed = { providerId: token(report.providerId, 'providerId'), state: report.state,
-    at: sentence(report.at, 'at') };
+    at: sentence(report.at, 'at'), attempt };
   return { ...record, experiments: record.experiments.map((x) =>
     (x.id === report.experimentId ? { ...x, confirmed } : x)) };
 }
@@ -81,11 +97,12 @@ export function confirm(record, report) {
 export function campaignOutcome(record) {
   const count = (test) => record.experiments.filter(test).length;
   const done = (x) => x.state === 'completed';
+  const succeeded = (x) => x.confirmed?.state === 'completed' && observedCurrent(record, x);
   const reused = (x) => x.state === 'deferred' && (x.reasons ?? []).includes('already-run');
   const counts = {
     total: record.experiments.length,
     completed: count(done),
-    confirmed: count((x) => done(x) && x.confirmed?.state === 'completed'),
+    confirmed: count((x) => done(x) && succeeded(x)),
     reused: count(reused),
     deferred: count((x) => x.state === 'deferred' && !reused(x)),
     rejected: count((x) => x.state === 'rejected'),
@@ -107,7 +124,8 @@ export function freezeCandidates(record, configFingerprints, event) {
     'freeze once, after completion');
   ensure(configFingerprints.length && configFingerprints.every((f) =>
     record.experiments.some((x) => x.configFingerprint === f && x.state === 'completed' &&
-      x.confirmed?.state === 'completed')), 'invalid-input', 'candidates must be confirmed completions');
+      x.confirmed?.state === 'completed' && observedCurrent(record, x))), 'invalid-input',
+    'candidates must be confirmed completions');
   const candidates = [...new Set(configFingerprints)].sort();
   return { ...record, frozenCandidates: { candidates, sha256: digest(candidates), ...stamp(event) } };
 }

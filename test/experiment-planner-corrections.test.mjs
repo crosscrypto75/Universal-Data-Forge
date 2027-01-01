@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  campaignOutcome, confirm, createCampaign, estimateFromResourcePlan, planCampaign, toComparisonProtocol,
+  campaignOutcome, confirm, createCampaign, estimateFromResourcePlan, planCampaign, resumePlan,
+  toComparisonProtocol,
   toUfdTrainingRequest, transition, transitionExperiment,
 } from '../src/experiment-planner/index.mjs';
 
@@ -111,5 +112,37 @@ test('review: reused or failed work is never labelled as success, and a new atte
 
   let again = sure(walk(start(first), ids[0], 'ready', 'running', 'failed'), ids[0]);
   again = walk(again, ids[0], 'ready', 'running', 'completed');
-  assert.equal(again.experiments[0].confirmed, null);
+  // The earlier observation is kept, and is not a success of the new attempt.
+  assert.equal(again.experiments[0].confirmed.attempt, 1);
+  assert.equal(campaignOutcome(again).counts.confirmed, 0);
+});
+
+test('cycle 3: planner states never erase a provider observation, and uncertain runs are not launchable', () => {
+  const built = plan(make());
+  const { id } = built.experiments[0];
+  const start = advance(createCampaign(built), 'planned', 'ready', 'running');
+  const walk = (record, ...states) => states.reduce((r, s) => transitionExperiment(r, id, s, event), record);
+  const see = (record, state, attempt) => confirm(record,
+    { experimentId: id, providerId: 'local', state, at: event.at, ...(attempt === undefined ? {} : { attempt }) });
+  const item = (record) => resumePlan({ record, plan: built }).items[0];
+
+  for (const [seen, action] of [['running', 'reattach'], ['completed', 'verify'], ['unknown', 'verify']])
+    for (const end of ['failed', 'interrupted']) {
+      const record = walk(see(walk(start, 'ready', 'running', end), seen), 'ready');
+      assert.equal(record.experiments[0].confirmed.state, seen);
+      assert.deepEqual([item(record).action, item(record).mayLaunch, item(record).reconciliation],
+        [action, false, 'required']);
+    }
+  assert.deepEqual([item(start).action, item(start).mayLaunch], ['pending', true]);
+  // Ran and never seen to end: uncertain.
+  assert.equal(item(walk(start, 'ready', 'running', 'failed')).mayLaunch, false);
+  const failed = see(walk(start, 'ready', 'running', 'failed'), 'failed');
+  assert.equal(item(failed).mayLaunch, true);
+  // The failure of the first attempt says nothing of the second.
+  assert.equal(item(walk(failed, 'ready', 'running', 'interrupted')).mayLaunch, false);
+  assert.equal(item(walk(failed, 'ready', 'running')).action, 'verify');
+  // A late report about attempt 1 does not replace what is known of attempt 2.
+  const second = see(walk(failed, 'ready', 'running'), 'running');
+  assert.equal(see(second, 'failed', 1).experiments[0].confirmed.state, 'running');
+  assert.throws(() => see(second, 'failed', 3), { code: 'invalid-input' });
 });
