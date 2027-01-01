@@ -48,6 +48,51 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   ]) Object.assign(node, { type: 'number', value, min, max, step, required: true });
   const classes = el('fieldset');
   const selectionInfo = el('p');
+  const visionOptions = el('fieldset');
+  visionOptions.hidden = true;
+  visionOptions.append(el('legend', t('Préparation ResNet-18 · tête seule', 'ResNet-18 preparation · head only')));
+  function optionField(title, node) {
+    const label = el('label', title + ' ');
+    label.append(node);
+    visionOptions.append(label);
+    return node;
+  }
+  const resolution = optionField(t('Profil d’image', 'Image profile'), el('select'));
+  resolution.add(new Option('160 × 160', '160'));
+  resolution.add(new Option(t('32 × 32 · CPU rapide', '32 × 32 · CPU fast'), '32'));
+  const augmentation = optionField(t('Augmentation des images d’entraînement', 'Training image augmentation'), el('select'));
+  augmentation.add(new Option(t('Aucune', 'None'), 'none'));
+  augmentation.add(new Option(t('Miroir horizontal, entraînement uniquement', 'Horizontal flip, training only'), 'horizontal-flip'));
+  const balance = optionField(t('Équilibrage de la perte', 'Loss balancing'), el('select'));
+  balance.add(new Option(t('Aucun', 'None'), 'none'));
+  balance.add(new Option(t('Poids inverses des fréquences', 'Inverse-frequency weights'), 'inverse-frequency'));
+  const confidence = optionField(t('Exactitude visée des réponses retenues en validation (%)',
+    'Target accuracy of accepted validation predictions (%)'), el('input'));
+  confidence.type = 'number';
+  confidence.min = 50;
+  confidence.max = 100;
+  confidence.placeholder = t('Désactivée', 'Disabled');
+  const firstCritical = optionField(t('Première classe à surveiller', 'First class to monitor'), el('select'));
+  const secondCritical = optionField(t('Seconde classe à surveiller', 'Second class to monitor'), el('select'));
+  const estimateResult = el('p');
+  estimateResult.setAttribute('role', 'status');
+  const estimateButton = button(visionOptions, t('Estimer les ressources', 'Estimate resources'), async () => {
+    if (!form.reportValidity()) return;
+    const estimate = await api('training/estimate', payload());
+    estimateResult.textContent = [
+      t('Estimation préalable', 'Preflight estimate'),
+      estimate.timeSeconds.lower + '–' + estimate.timeSeconds.upper + ' s',
+      t('RAM du processus ', 'Process RAM ') + formatBytes(estimate.processRamBytes.lower) + '–' +
+        formatBytes(estimate.processRamBytes.upper),
+      t('Cache temporaire ', 'Scratch cache ') + (estimate.scratchBytes / 1024 ** 2).toFixed(1) + ' MiB · ' + estimate.featureRows +
+        t(' vecteurs ResNet', ' ResNet vectors'),
+      t('Réserve disque ', 'Disk reserve ') + (estimate.storageReserveBytes / 1024 ** 2).toFixed(1) + ' MiB',
+      estimate.timeBasis === 'prior-local-run' ? t('projection sur une mesure locale', 'projection from a local measurement')
+        : t('fourchette sans mesure locale', 'range without a local measurement'),
+    ].join(' · ');
+  }, true);
+  visionOptions.append(estimateResult);
+  form.append(visionOptions);
   const submit = el('button', t('Lancer l’entraînement', 'Start training'));
   submit.type = 'submit';
   form.append(classes, selectionInfo, submit);
@@ -98,19 +143,53 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   const isActive = (run) => ['preparing', 'running', 'cancelling'].includes(run.status);
   const chosen = () => [...checkboxes].filter(([, box]) => box.checked).map(([name]) => name);
   const formatBytes = (value) => (value / 1024 ** 3).toFixed(2) + ' GiB';
+  function payload() {
+    const pair = firstCritical.value && secondCritical.value ? [firstCritical.value, secondCritical.value] : null;
+    return {
+      folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: device.value,
+      ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
+      classes: chosen(),
+      config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
+        learningRate: Number(learningRate.value), seed: Number(seed.value),
+        ...(activeEngine()?.needsWeights ? { inputSize: Number(resolution.value), augmentation: augmentation.value, classBalance: balance.value,
+          abstentionTarget: confidence.value ? Number(confidence.value) / 100 : null, criticalConfusion: pair } : {}),
+      },
+    };
+  }
   function update() {
+    const names = chosen();
+    for (const selector of [firstCritical, secondCritical]) {
+      const before = selector.value;
+      if (JSON.stringify(Array.from(selector.options).slice(1).map((option) => option.value)) !== JSON.stringify(names)) {
+        selector.replaceChildren(new Option(t('Aucune', 'None'), ''), ...names.map((name) => new Option(name, name)));
+        if (names.includes(before)) selector.value = before;
+      }
+    }
+    const badPair = Boolean(firstCritical.value) !== Boolean(secondCritical.value) ||
+      Boolean(firstCritical.value && firstCritical.value === secondCritical.value);
+    estimateButton.disabled = !activeEngine()?.needsWeights || !selection || !device.value ||
+      names.length < 2 || names.length > 32 || badPair;
     submit.disabled = busy || downloading || current.some(isActive) || !selection || !engine.value || !device.value ||
       (activeEngine()?.needsWeights && !readyWeight()) ||
-      chosen().length < 2 || chosen().length > 32;
+      names.length < 2 || names.length > 32 || (activeEngine()?.needsWeights && badPair);
     engine.disabled = busy || !engine.options.length;
     const enabled = new Set(chosen());
     const selected = selection?.classes.filter((item) => enabled.has(item.name)) ?? [];
+    const diagnostic = selection?.diagnostics;
+    const smallestGroup = diagnostic?.classes.filter((item) => enabled.has(item.name))
+      .filter((item) => item.trainGroups < 2 || item.validationGroups < 2).map((item) => item.name) ?? [];
+    const minClass = Math.min(...selected.map((row) => row.train));
+    const maxClass = Math.max(...selected.map((row) => row.train));
     selectionInfo.textContent = selection ? [
       t('Partition verrouillée', 'Locked split') + ' ' + selection.splitId.slice(0, 12),
       selected.reduce((sum, row) => sum + row.train, 0) + t(' images d’entraînement', ' training images'),
       selected.reduce((sum, row) => sum + row.validation, 0) + t(' images de validation', ' validation images'),
-      selection.excluded + t(' entrées hors formats ou classes admissibles', ' entries outside accepted formats or classes'),
-    ].join(' · ') : '';
+      diagnostic ? diagnostic.exclusions.annotation + t(' sans classe vérifiée', ' without a verified class') : '',
+      selected.length > 1 && maxClass >= minClass * 2
+        ? t('Classes déséquilibrées', 'Imbalanced classes') + ' (' + minClass + '–' + maxClass + ')' : '',
+      smallestGroup.length ? t('Moins de deux groupes dans au moins une partition', 'Fewer than two groups in at least one partition') +
+        ': ' + smallestGroup.join(', ') : '',
+    ].filter(Boolean).join(' · ') : '';
   }
   async function detect(refresh = false) {
     const detected = await api('training/engines' + (refresh ? '?refresh=1' : ''));
@@ -144,6 +223,8 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       selected?.runtime?.devices.find((item) => item.id === id)?.name ?? id.toUpperCase(), id)));
     if (Array.from(device.options).some((option) => option.value === previous)) device.value = previous;
     weightsPanel.hidden = !selected?.needsWeights;
+    visionOptions.hidden = !selected?.needsWeights;
+    estimateResult.textContent = '';
     batchSize.max = selected?.needsWeights ? 32 : 64;
     if (Number(batchSize.value) > Number(batchSize.max)) batchSize.value = batchSize.max;
     if (selected?.needsWeights) await loadWeights(weightChoice.value);
@@ -152,6 +233,10 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   button(section, t('Revérifier les moteurs', 'Refresh engine detection'), () => detect(true));
   engine.onchange = () => syncEngine().catch(report);
   device.onchange = update;
+  form.addEventListener('change', (event) => {
+    if (event.target !== estimateButton) estimateResult.textContent = '';
+    update();
+  });
   folder.onchange = async () => {
     const request = ++choosing;
     selection = null;
@@ -246,6 +331,22 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
           Number.isFinite(metrics.cudaPeakAllocatedBytes)
             ? (metrics.cudaPeakAllocatedBytes / 1024 ** 2).toFixed(1) + ' MiB CUDA' : '',
         ].filter(Boolean).join(' · ')));
+        const validation = run.metrics.at(-1)?.validation;
+        if (validation?.byClass) for (const row of validation.byClass)
+          article.append(el('p', row.name + ' · ' + row.correct + '/' + row.count +
+            (row.f1 != null ? ' · F1 ' + (row.f1 * 100).toFixed(1) + '%' : '')));
+        if (validation?.criticalConfusion) {
+          const c = validation.criticalConfusion;
+          article.append(el('p', t('Confusions de validation · ', 'Validation confusions · ') +
+            c.classes[0] + ' → ' + c.classes[1] + ': ' + c.firstAsSecond + ' / ' +
+            c.classes[1] + ' → ' + c.classes[0] + ': ' + c.secondAsFirst));
+        }
+        const policy = validation?.confidencePolicy;
+        if (policy)
+          article.append(el('p', policy.status === 'selected'
+            ? t('Seuil softmax fixé sur validation ', 'Softmax cutoff fixed on validation ') + policy.threshold +
+              t(' · couverture ', ' · coverage ') + (policy.coverage * 100).toFixed(1) + '%'
+            : t('Aucun seuil d’abstention validé sur ces données.', 'No abstention cutoff established on this validation set.')));
         if (run.validationReplay) article.append(el('p', t('Dernière validation rejouée · ', 'Last validation replay · ') +
           (100 * run.validationReplay.metrics.accuracy).toFixed(1) + '% · ' + run.validationReplay.metrics.count));
         if (run.status === 'complete') {
@@ -283,13 +384,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     note.textContent = '';
     update();
     try {
-      await api('training/runs', {
-        folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: device.value,
-        ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
-        classes: chosen(),
-        config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
-          learningRate: Number(learningRate.value), seed: Number(seed.value) },
-      });
+      await api('training/runs', payload());
       await refreshRuns();
     } catch (error) { note.textContent = error.message; }
     finally { busy = false; update(); }

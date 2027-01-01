@@ -107,7 +107,8 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
             percentage(range.lower) + '–' + percentage(range.upper),
           t('Inférence moyenne ', 'Mean inference ') + m.inferenceMs.mean.toFixed(3) + ' ms',
           m.abstentionRate === null ? t('Abstention non prise en charge', 'Abstention unsupported') :
-            t('Abstention ', 'Abstention ') + percentage(m.abstentionRate),
+            t('Abstention ', 'Abstention ') + percentage(m.abstentionRate) + ' · ' +
+              t('Exactitude des réponses retenues ', 'Accuracy on accepted responses ') + percentage(m.selectiveAccuracy),
         ].join(' · ')));
         const sparse = m.limitations.sparseClasses;
         if (m.limitations.smallSample || sparse.length)
@@ -117,11 +118,19 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
         const detail = el('details');
         detail.dataset.id = run.id;
         detail.open = opened.has(run.id);
+        if (m.criticalConfusion) {
+          const c = m.criticalConfusion;
+          article.append(el('p', t('Confusions suivies · ', 'Tracked confusions · ') +
+            c.classes[0] + ' → ' + c.classes[1] + ': ' + c.firstAsSecond + ' / ' +
+            c.classes[1] + ' → ' + c.classes[0] + ': ' + c.secondAsFirst));
+        }
         detail.append(el('summary', t('Métriques par classe et matrice de confusion', 'Per-class metrics and confusion matrix')),
           table([t('Classe', 'Class'), t('Exemples', 'Examples'), t('Précision', 'Precision'), t('Rappel', 'Recall'), 'F1'],
             m.perClass.map((row) => [row.name, row.support, percentage(row.precision), percentage(row.recall), percentage(row.f1)])),
-          table([t('Référence / prédiction', 'Reference / prediction'), ...m.confusionMatrix.classes],
-            m.confusionMatrix.cells.map((row, i) => [m.confusionMatrix.classes[i], ...row])));
+          table([t('Référence / prédiction', 'Reference / prediction'), ...m.confusionMatrix.classes,
+            ...(m.confusionMatrix.abstained ? [t('Abstention', 'Abstained')] : [])],
+            m.confusionMatrix.cells.map((row, i) => [m.confusionMatrix.classes[i], ...row,
+              ...(m.confusionMatrix.abstained ? [m.confusionMatrix.abstained[i]] : [])])));
         article.append(detail);
       }
       history.append(article);

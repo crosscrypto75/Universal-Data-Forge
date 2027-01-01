@@ -11,6 +11,10 @@ export const visionProtocol = Object.freeze({
   feature: 'resnet18-rgb160-imagenet', decision: 'argmax-lowest-index', abstention: false,
 });
 
+export const visionAbstentionProtocol = Object.freeze({ ...visionProtocol,
+  id: 'ufd-blind-resnet18-selective-v1', decision: 'validation-frozen-threshold', abstention: true,
+});
+
 const script = fileURLToPath(new URL('./vision-blind.py', import.meta.url));
 const exec = promisify(execFile);
 
@@ -106,7 +110,7 @@ export async function inferVisionBlind({ model, weights, artifact, inputs, signa
   const inference = channel(spawn(spec.bin, spec.args, {
     windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
   }), 'Restricted PyTorch');
-  const preparation = channel(visionPreprocessor(), 'Image preprocessing');
+  const preparation = channel(visionPreprocessor(model.inputSize), 'Image preprocessing');
   const stop = () => { void inference.stop(); void preparation.stop(); };
   const timer = setTimeout(stop, 360_000).unref();
   signal?.addEventListener('abort', stop, { once: true });
@@ -115,7 +119,7 @@ export async function inferVisionBlind({ model, weights, artifact, inputs, signa
     const ready = await inference.exchange({
       outputs: model.classes.length, baseBytes: weights.item.bytes, baseSha256: weights.item.sha256,
       head: artifact.toString('base64'), headBytes: artifact.length,
-      headSha256: model.artifactSha256,
+      headSha256: model.artifactSha256, inputSize: model.inputSize, threshold: model.blindThreshold ?? null,
     });
     if (ready.type !== 'ready') throw Error('Restricted PyTorch initialization failed');
     const predictions = new Map();
@@ -124,7 +128,7 @@ export async function inferVisionBlind({ model, weights, artifact, inputs, signa
       if (signal?.aborted) throw Error('Blind evaluation interrupted');
       const features = await preparation.exchange(sample);
       if (features.type !== 'pixels' || features.id !== sample.id ||
-        typeof features.rgb !== 'string' || features.rgb.length !== 102400) throw Error('Invalid sanitized RGB payload');
+        typeof features.rgb !== 'string' || features.rgb.length !== model.inputSize ** 2 * 4) throw Error('Invalid sanitized RGB payload');
       const result = await inference.exchange({ id: features.id, rgb: features.rgb });
       if (result.type !== 'prediction' || result.id !== sample.id || predictions.has(result.id) ||
         !Number.isSafeInteger(result.cpuNs) || result.cpuNs < 0 ||

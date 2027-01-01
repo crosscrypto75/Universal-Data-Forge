@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rename, statfs, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { freemem } from 'node:os';
 import { check } from './dataset-library.mjs';
 import { visionWeights } from './vision-weights.mjs';
+import { visionFeature } from './torch-vision.mjs';
 import { engineRegistry } from './training-engines.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -34,7 +35,7 @@ async function publish(path, value) {
   return { bytes: Buffer.byteLength(bytes), sha256: hash(bytes) };
 }
 
-function settings(input = {}) {
+function settings(input = {}, vision = false) {
   check(input && typeof input === 'object' && !Array.isArray(input), 'Invalid training settings');
   const { epochs = 12, batchSize = 8, learningRate = 0.02, seed = 31 } = input;
   check(Number.isInteger(epochs) && epochs >= 1 && epochs <= 30, 'Epochs must be between 1 and 30');
@@ -42,7 +43,22 @@ function settings(input = {}) {
   check(Number.isFinite(learningRate) && learningRate >= 0.0001 && learningRate <= 0.2,
     'Learning rate must be between 0.0001 and 0.2');
   check(Number.isInteger(seed) && seed >= 0 && seed <= 0xffffffff, 'Invalid training seed');
-  return { epochs, batchSize, learningRate, seed };
+  const values = { epochs, batchSize, learningRate, seed };
+  if (!vision) {
+    check(!input.augmentation && !input.classBalance && input.inputSize == null && input.abstentionTarget == null && !input.criticalConfusion,
+      'Vision-specific settings require the PyTorch adapter');
+    return values;
+  }
+  const { augmentation = 'none', classBalance = 'none', abstentionTarget = null, criticalConfusion = null, inputSize = 160 } = input;
+  check([32, 160].includes(inputSize), 'Choose the 32 or 160 pixel vision profile');
+  check(['none', 'horizontal-flip'].includes(augmentation) &&
+    ['none', 'inverse-frequency'].includes(classBalance), 'Unknown vision preparation option');
+  check(abstentionTarget === null || (Number.isFinite(abstentionTarget) &&
+    abstentionTarget >= 0.5 && abstentionTarget <= 1), 'Validation target must be between 50% and 100%');
+  check(criticalConfusion === null || (Array.isArray(criticalConfusion) && criticalConfusion.length === 2 &&
+    criticalConfusion.every((name) => typeof name === 'string') && criticalConfusion[0] !== criticalConfusion[1]),
+  'Choose two distinct classes for critical confusion tracking');
+  return { ...values, augmentation, classBalance, abstentionTarget, criticalConfusion, inputSize };
 }
 
 function log(run, message, details = {}) {
@@ -62,7 +78,10 @@ function checkedClasses(source, selected, adapter, config) {
     validation: chosen.reduce((n, item) => n + item.validation, 0),
   };
   const total = counts.train + counts.validation;
-  check(total <= adapter.maxExamples && total * chosen.length * adapter.features * config.epochs <= 300_000_000,
+  check(!config.criticalConfusion || config.criticalConfusion.every((name) => selected.includes(name)),
+    'Critical confusion classes must belong to the selected classes');
+  const augmented = config.augmentation === 'horizontal-flip' ? counts.train : 0;
+  check(total <= adapter.maxExamples && (total + augmented) * chosen.length * adapter.features * config.epochs <= 300_000_000,
     'Reduce examples, classes or epochs for this CPU adapter');
   return { classes: chosen.map(({ name }) => name), counts, total };
 }
@@ -127,16 +146,75 @@ export function trainingService(dataDir, splits, fetchImpl) {
     return data;
   }
 
+  async function diskFree() {
+    try {
+      const free = await statfs(dataDir);
+      return free.bavail * free.bsize;
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        try {
+          const free = await statfs(join(dataDir, '..'));
+          return free.bavail * free.bsize;
+        } catch {}
+      }
+      return null;
+    }
+  }
+
+  function forecast(source, chosen, config, device, historical, availableDisk, runtime) {
+    const MiB = 1024 ** 2;
+    const inputBytes = source.diagnostics.classes.filter((item) => chosen.classes.includes(item.name))
+      .reduce((sum, item) => sum + item.inputBytes, 0);
+    const rows = chosen.total + (config.augmentation === 'horizontal-flip' ? chosen.counts.train : 0);
+    const scratch = rows * 512 * 4;
+    const history = historical.find((run) => run.status === 'complete' && run.engine === 'pytorch-resnet18' &&
+      run.device === device && JSON.stringify(run.runtime) === JSON.stringify(runtime) &&
+      (run.config.augmentation ?? 'none') === config.augmentation &&
+      (run.config.inputSize ?? 160) === config.inputSize &&
+      run.metrics.at(-1)?.resources?.featureWallMs > 0);
+    const observed = history?.metrics.at(-1)?.resources;
+    const priorTotal = history ? history.counts.train + history.counts.validation : 0;
+    const featureSeconds = observed ? observed.featureWallMs / 1000 * chosen.total / priorTotal : null;
+    const epochSeconds = observed ? observed.epochWallMs / 1000 * rows / (observed.scratchBytesWritten / 2048) : null;
+    const projected = featureSeconds === null ? null : 20 + featureSeconds + epochSeconds * config.epochs;
+    const timeSeconds = projected === null
+      ? { lower: Math.ceil(5 + rows * 0.025), upper: Math.ceil(90 + rows * (config.inputSize === 32 ? 0.5 : 9) + config.epochs * rows * 0.003) }
+      : { lower: Math.ceil(projected * 0.6), upper: Math.ceil(projected * 2) };
+    const reserve = scratch + (config.epochs + 2) * MiB;
+    return {
+      kind: 'estimate', device, inputs: chosen.total, encodedInputBytes: inputBytes, featureRows: rows,
+      timeSeconds, timeBasis: history ? 'prior-local-run' : 'unmeasured-planning-range',
+      priorRunId: history?.id ?? null,
+      processRamBytes: { lower: 350 * MiB, upper: 1024 * MiB },
+      scratchBytes: scratch, storageReserveBytes: reserve, freeStorageBytes: availableDisk,
+      freeRamBytes: freemem(), budgetSeconds: 3600,
+    };
+  }
+
+  async function estimate(input) {
+    const adapter = engines.adapter(input.engine);
+    check(adapter?.needsWeights, 'Resource estimation is available for the PyTorch vision adapter');
+    const status = (await engines.status()).engines.find((entry) => entry.id === adapter.id);
+    check(status?.devices.includes(input.device), 'Choose a detected device');
+    const config = settings(input.config, true);
+    check(config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
+    const source = await splits.trainingSelection(input.folder, adapter);
+    check(input.splitId === source.splitId, 'Confirm the currently locked dataset split');
+    const chosen = checkedClasses(source, input.classes, adapter, config);
+    return forecast(source, chosen, config, input.device, await list(), await diskFree(), status.runtime);
+  }
+
   async function runEngine(ticket, adapter, source, expectedFiles, checkpoint, pretrained) {
     const { run, controller } = ticket;
     const path = runPath(run.id);
+    const outcome = {};
     try {
       run.status = 'running';
       log(run, checkpoint ? 'resumed' : 'started', { epoch: run.completedEpoch });
       await save(run);
       const result = await adapter.run({
         classes: run.classes, config: run.config, checkpoint, weights: pretrained,
-        device: run.device, counts: run.counts,
+        device: run.device, counts: run.counts, runDir: path,
         samples: source.samples(run.classes, controller.signal),
         expectedFiles, signal: controller.signal,
         onProgress: ({ type, ...progress }) => { run.progress = progress; },
@@ -145,9 +223,10 @@ export function trainingService(dataDir, splits, fetchImpl) {
           const state = {
             schemaVersion: 1, engine: run.engine, engineVersion: run.engineVersion,
             datasetVersion: run.datasetVersion, splitId: run.splitId,
-            classes: run.classes, feature: adapter.needsWeights ? 'resnet18-rgb160-imagenet' : 'rgb-12x12-nearest',
+            classes: run.classes, feature: adapter.needsWeights ? visionFeature(run.config.inputSize) : 'rgb-12x12-nearest',
             ...(adapter.needsWeights ? { pretrained: run.pretrained, runtime: run.runtime, device: run.device } : {}),
             config: run.config, epoch, weights,
+            ...(metrics.validation.confidencePolicy ? { confidencePolicy: metrics.validation.confidencePolicy } : {}),
           };
           const integrity = await publish(join(path, file), state);
           run.checkpoint = { epoch, ...integrity };
@@ -157,8 +236,9 @@ export function trainingService(dataDir, splits, fetchImpl) {
           await save(run);
         },
       });
+      ticket.finalizing = true;
       if (result.cancelled || controller.signal.aborted) {
-        run.status = 'cancelled';
+        outcome.status = 'cancelled';
         log(run, 'cancelled');
       } else {
         check(run.completedEpoch === run.config.epochs, 'Training stopped before the requested epoch count');
@@ -168,18 +248,18 @@ export function trainingService(dataDir, splits, fetchImpl) {
         const { config, ...model } = parsed;
         const artifact = adapter.artifact ? adapter.artifact(parsed) : { name: 'model.json', data: model };
         const integrity = await publish(join(path, artifact.name), artifact.data);
-        run.artifact = adapter.artifact ? { ...integrity, name: artifact.name } : integrity;
-        run.status = 'complete';
+        outcome.artifact = adapter.artifact ? { ...integrity, name: artifact.name } : integrity;
+        outcome.status = 'complete';
         log(run, 'complete');
       }
     } catch (error) {
-      run.status = controller.signal.aborted ? 'cancelled' : 'failed';
-      if (!controller.signal.aborted) run.error = error.message;
-      log(run, run.status);
+      outcome.status = controller.signal.aborted ? 'cancelled' : 'failed';
+      if (!controller.signal.aborted) outcome.error = error.message;
+      log(run, outcome.status);
     } finally {
-      run.progress = null;
-      run.finishedAt = new Date().toISOString();
-      try { await save(run); } finally { if (active === ticket) active = undefined; }
+      ticket.finalizing = true;
+      const final = { ...run, ...outcome, progress: null, finishedAt: new Date().toISOString() };
+      try { await save(final); } finally { if (active === ticket) active = undefined; }
     }
   }
 
@@ -200,7 +280,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const runtime = adapter.needsWeights ? status.runtime : null;
       const pretrained = adapter.needsWeights ? await weights.verified(previous?.pretrained?.id ?? input.weightsId) : null;
       check(freemem() >= adapter.minFreeMemory, 'Insufficient available system memory for training');
-      const config = previous?.config ?? settings(input.config);
+      const config = previous?.config ?? settings(input.config, adapter.needsWeights);
       check(!adapter.maxBatch || config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
       const source = await splits.trainingSelection(previous?.folder ?? input.folder, adapter);
       check(source.splitId === (previous?.splitId ?? input.splitId), 'Confirm the currently locked dataset split');
@@ -235,6 +315,12 @@ export function trainingService(dataDir, splits, fetchImpl) {
         ignoredOutsideAdapter: source.excluded, config,
         completedEpoch: 0, metrics: [], logs: [],
       };
+      if (adapter.needsWeights) {
+        const budget = forecast(source, chosen, config, device, [], await diskFree(), runtime);
+        check(budget.freeStorageBytes === null || budget.freeStorageBytes >= budget.storageReserveBytes,
+          'Insufficient storage for scratch features and checkpoints');
+        run.budget = budget;
+      }
       if (!previous) await mkdir(runPath(run.id), { mode: 0o700 });
       Object.assign(run, { status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
@@ -252,7 +338,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
   }
 
   async function cancel(id) {
-    check(active?.run.id === id && running.has(active.run.status), 'Training run is not active');
+    check(active?.run.id === id && !active.finalizing && running.has(active.run.status), 'Training run is not active');
     const { run, controller } = active;
     if (!controller.signal.aborted) {
       run.status = 'cancelling';
@@ -311,7 +397,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
         'The recorded validation partition is unavailable');
       const result = await adapter.run({
         checkpoint, weights: pretrained, classes: run.classes, config: run.config, device: run.device,
-        counts: { train: 0, validation: run.counts.validation }, validationOnly: true,
+        counts: { train: 0, validation: run.counts.validation }, validationOnly: true, runDir: path,
         samples: source.samples(run.classes, ticket.controller.signal, 'validation'),
         signal: ticket.controller.signal,
       });
@@ -327,7 +413,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
 
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
-    engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, list, get, start: (input) => launch(input),
+    engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
     resume: (id) => launch({}, id), cancel, artifact, revalidate,
     shutdown() { closed = true; active?.controller.abort(); },
   };

@@ -21,7 +21,7 @@ async function observePython() {
   const executable = configured || (process.platform === 'win32' ? 'python.exe' : 'python3');
   try {
     const { stdout } = await exec(executable, ['-I', '-c', pythonProbe], {
-      windowsHide: true, timeout: 4000, maxBuffer: 16384,
+      windowsHide: true, timeout: 15000, maxBuffer: 16384,
       cwd: process.platform === 'win32' ? process.env.SystemRoot : '/',
       env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
     });

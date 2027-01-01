@@ -61,7 +61,9 @@ export function datasetLibrary(dir, catalog) {
       try {
         const info = await lstat(statePath);
         check(info.isFile() && !info.isSymbolicLink(), 'Invalid dataset library');
-        current = JSON.parse(await readFile(statePath, 'utf8'));
+        const parsed = JSON.parse(await readFile(statePath, 'utf8'));
+        // Early annotation libraries predate the split planner.
+        current = { ...parsed, splits: parsed.splits ?? {} };
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
         current = { schemaVersion: 1, memberships: {}, annotations: {}, splits: {} };

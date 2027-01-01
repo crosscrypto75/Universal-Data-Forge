@@ -79,3 +79,14 @@ In Comparison, choose the image-classification protocol, a locked dataset and at
 Configure an approved local Python environment with PyTorch, torchvision, Pillow and Safetensors. UFD uses the Python on the system path or the absolute interpreter path in UFD_TRAINING_PYTHON. Training lists PyTorch ResNet-18 only after a native torchvision operation succeeds. It lists CUDA devices only after a CUDA operation on that device succeeds. Choose ResNet-18 and confirm the pinned Safetensors download in Training. The classifier fits a head on frozen ImageNet features and exports the head with its base revision and SHA-256, so preserve the matching base cache for offline use.
 
 Blind evaluation requires a separate CPU Python environment with PyTorch, torchvision and Safetensors inside Bubblewrap. On Windows, set UFD_VISION_BLIND_ENV to the absolute, canonical WSL virtual environment path and optionally set UFD_VISION_BLIND_DISTRO to the distro name (Ubuntu by default). On Linux, UFD uses /usr/bin/bwrap. The sandbox capability and local Pillow preprocessing are checked before the ResNet-18 protocol is offered. Without them you can replay validation, while the final test remains sealed. Blind evaluation and benchmarking use a separate ResNet-18 protocol and never compare its results to the V1 linear classifier as equivalent.
+
+## Photographic scale run
+
+The Training view estimates duration, RAM and scratch storage for the selected dataset and settings. These figures are planning estimates. The 160-pixel ResNet-18 profile is the default. The explicit 32-pixel CPU profile has a different evaluation identity and can reduce both time and image detail. Horizontal flips and inverse-frequency loss weights apply only to training. A configured abstention target selects an operating point only from validation scores, when there is enough evidence. A selected cutoff defines a separate blind evaluation protocol and does not calibrate softmax as a probability of correctness.
+
+The reproducible scale fixture uses [TensorFlow Flowers](https://www.tensorflow.org/tutorials/load_data/images) with CC BY 2.0 attributions. After obtaining the official archive and the independently approved pretrained Safetensors, run the two commands below with a new data directory on the same volume as the base file. Set UFD_TRAINING_PYTHON to a compatible interpreter first. The runner uses CPU, one epoch, a 32-pixel input, a wall budget of 15 minutes and a peak worker-RAM target of 1.25 GiB. It leaves the final partition sealed and the local UI available after success.
+
+```text
+python -I -B demo/vision-scale-prepare.py FLOWER_ARCHIVE NEW_DATA_DIR PINNED_BASE_FILE
+node demo/vision-scale.mjs NEW_DATA_DIR 4201
+```

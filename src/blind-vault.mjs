@@ -98,12 +98,15 @@ export function referenceVault(library) {
         check(predictions.size === examples.length, 'Inference returned an incomplete result');
         const pairs = examples.map(({ id, target }) => {
           const prediction = predictions.get(id);
-          check(prediction && Number.isInteger(prediction.index) && prediction.index >= 0 &&
-            prediction.index < model.classes.length && Number.isSafeInteger(prediction.elapsedNs) &&
+          check(prediction && ((prediction.index === null && Number.isFinite(model.blindThreshold)) ||
+            (Number.isInteger(prediction.index) && prediction.index >= 0 && prediction.index < model.classes.length)) &&
+            Number.isSafeInteger(prediction.elapsedNs) &&
             prediction.elapsedNs >= 0, 'Invalid prediction from the inference process');
           return { target, ...prediction };
         });
-        return classificationMetrics(model.classes, pairs);
+        return classificationMetrics(model.classes, pairs, {
+          abstention: Number.isFinite(model.blindThreshold), criticalConfusion: model.config?.criticalConfusion,
+        });
       },
     };
   }

@@ -14,7 +14,7 @@ FORMATS = {"JPEG", "PNG", "WEBP"}
 Image.MAX_IMAGE_PIXELS = 24_000_000
 
 
-def pixels(sample):
+def pixels(sample, size=SIDE):
     content = base64.b64decode(sample["bytes"], validate=True)
     if len(content) > MAX_BYTES:
         raise ValueError("Image exceeds the approved byte limit")
@@ -24,7 +24,7 @@ def pixels(sample):
         ):
             raise ValueError("Unsupported image format or dimensions")
         rgb = ImageOps.exif_transpose(image).convert("RGB")
-        resized = ImageOps.fit(rgb, (SIDE, SIDE), method=Image.Resampling.BILINEAR)
+        resized = ImageOps.fit(rgb, (size, size), method=Image.Resampling.BILINEAR)
         return resized.tobytes()
 
 
@@ -33,9 +33,12 @@ if __name__ == "__main__":
     if sys.argv[1:] == ["probe"]:
         print(json.dumps({"pillow": PIL.__version__, "jpeg": features.check("jpg"), "webp": features.check("webp")}))
     else:
+        side = int(sys.argv[1]) if len(sys.argv) > 1 else SIDE
+        if side not in (32, SIDE):
+            raise ValueError("Unsupported image size profile")
         for raw in iter(lambda: sys.stdin.buffer.readline(MAX_PACKET + 1), b""):
             if len(raw) > MAX_PACKET:
                 raise ValueError("Oversized image")
             item = json.loads(raw)
             print(json.dumps({"type": "pixels", "id": item["id"],
-                              "rgb": base64.b64encode(pixels(item)).decode("ascii")}), flush=True)
+                              "rgb": base64.b64encode(pixels(item, side)).decode("ascii")}), flush=True)

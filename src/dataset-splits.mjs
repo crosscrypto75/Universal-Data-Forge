@@ -104,7 +104,7 @@ function optionsFor(input) {
     Number.isInteger(ratios[p]) && ratios[p] >= 0 && ratios[p] <= 100) &&
     partitions.reduce((total, p) => total + ratios[p], 0) === 100, 'Split ratios must sum to 100');
   check(assignments && typeof assignments === 'object' && !Array.isArray(assignments) &&
-    Object.keys(assignments).length <= 5000 &&
+    Object.keys(assignments).length <= 12000 &&
     Object.entries(assignments).every(([id, part]) => /^[a-f0-9]{64}$/.test(id) &&
       partitions.includes(part) && ratios[part] > 0) &&
     (mode !== 'automatic' || !Object.keys(assignments).length), 'Invalid partition reservations');
@@ -144,7 +144,7 @@ export function splitService(library) {
       }
       candidates.push({ item, row });
     }
-    const maximum = candidates.every(({ row }) => row.type === 'image') ? 5000 : 1000;
+    const maximum = candidates.every(({ row }) => row.type === 'image') ? 12000 : 1000;
     check(candidates.length > 0 && candidates.length <= maximum,
       'Split preparation requires 1 to ' + maximum + ' eligible files for these data types');
     return { candidates, excluded };
@@ -240,22 +240,29 @@ export function splitService(library) {
     // The adapter receives only the class counts and leaf samples of these two partitions.
     const eligible = [];
     let excluded = 0;
+    const exclusions = { format: 0, bytes: 0, annotation: 0 };
     for (const row of plan.rows) {
       if (row.partition !== 'train' && row.partition !== 'validation') continue;
       const category = row.annotation?.status === 'verified' && row.annotation.fields.class;
-      if (row.type !== 'image' || !adapter.formats.includes(row.format) || row.bytes > adapter.maxBytes || !category) {
-        excluded++;
-        continue;
-      }
+      const reason = row.type !== 'image' || !adapter.formats.includes(row.format) ? 'format' :
+        row.bytes > adapter.maxBytes ? 'bytes' : !category ? 'annotation' : null;
+      if (reason) { excluded++; exclusions[reason]++; continue; }
       eligible.push({ row, category });
     }
     const classes = new Map();
+    const coverage = new Map();
     for (const { row, category } of eligible) {
       if (!classes.has(category)) classes.set(category, { name: category, train: 0, validation: 0 });
       classes.get(category)[row.partition]++;
+      if (!coverage.has(category)) coverage.set(category, { train: new Set(), validation: new Set(), bytes: 0 });
+      const summary = coverage.get(category);
+      summary[row.partition].add(row.groupId ?? row.id);
+      summary.bytes += row.bytes;
     }
     return {
       folder, splitId: plan.id, datasetVersion: plan.version, excluded,
+      diagnostics: { exclusions, classes: [...coverage].map(([name, value]) => ({ name,
+        trainGroups: value.train.size, validationGroups: value.validation.size, inputBytes: value.bytes })) },
       classes: [...classes.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
       async *samples(names, signal, onlyPartition) {
         const selected = new Set(names);

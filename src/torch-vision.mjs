@@ -1,6 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { open } from 'node:fs/promises';
+import { mkdtemp, open, rmdir, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { isAbsolute } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -38,8 +39,8 @@ async function verifiedBase64(file, limit) {
   return bytes.toString('base64');
 }
 
-export function visionPreprocessor() {
-  return spawn(executable(), ['-I', '-B', pixelScript], {
+export function visionPreprocessor(size = 160) {
+  return spawn(executable(), ['-I', '-B', pixelScript, String(size)], {
     ...subprocessOptions(), stdio: ['pipe', 'pipe', 'ignore'],
   });
 }
@@ -52,17 +53,20 @@ export async function visionPreprocessorStatus() {
   return status.pillow && status.jpeg && status.webp ? status : null;
 }
 
+export const visionFeature = (size = 160) => size === 32
+  ? 'resnet18-rgb32-imagenet' : 'resnet18-rgb160-imagenet';
+
 const imageTypes = ['png', 'jpg', 'jpeg', 'webp'];
 
 export const torchVisionAdapter = {
   id: 'pytorch-resnet18', version: '1', task: 'image-classification', architecture: 'resnet18',
-  resume: true, formats: imageTypes, maxBytes: 20 * MiB, maxExamples: 5000, maxClasses: 32,
+  resume: true, formats: imageTypes, maxBytes: 20 * MiB, maxExamples: 12000, maxClasses: 32,
   features: 512, minFreeMemory: 1024 * MiB, needsWeights: true, maxBatch: 32,
 
   async probe() {
     try {
       const { stdout } = await call(executable(), [...args, 'probe'], {
-        ...subprocessOptions(), timeout: 25000, maxBuffer: 8192,
+        ...subprocessOptions(), timeout: 90000, maxBuffer: 8192,
       });
       const result = JSON.parse(stdout);
       return Array.isArray(result.devices) && result.devices.some((device) => device.id === 'cpu') ? result : null;
@@ -72,8 +76,10 @@ export const torchVisionAdapter = {
   },
 
   async run({ classes, config, checkpoint, weights, device, samples, counts, signal,
-    onProgress, onCheckpoint, validationOnly = false }) {
-    const child = spawn(executable(), args, { ...subprocessOptions(), stdio: ['pipe', 'pipe', 'pipe'] });
+    onProgress, onCheckpoint, runDir, validationOnly = false }) {
+    const options = subprocessOptions();
+    const scratch = await mkdtemp(join(runDir, 'features-'));
+    const child = spawn(executable(), args, { ...options, stdio: ['pipe', 'pipe', 'pipe'] });
     const lines = createInterface({ input: child.stdout, crlfDelay: Infinity, terminal: false });
     const iterator = samples[Symbol.asyncIterator]();
     const stop = () => child.kill();
@@ -92,7 +98,7 @@ export const torchVisionAdapter = {
     let result;
     try {
       await send({
-        classes: classes.length, classNames: classes, counts, device, config, validationOnly,
+        classes: classes.length, classNames: classes, counts, device, config, validationOnly, scratchPath: scratch,
         checkpoint, weightsPath: weights.path, weightsBytes: weights.item.bytes, weightsSha256: weights.item.sha256,
       });
       for await (const line of lines) {
@@ -128,9 +134,16 @@ export const torchVisionAdapter = {
       clearTimeout(timer);
       if (child.exitCode == null && child.signalCode == null) stop();
       lines.close();
-      await iterator.return?.();
-      await exit;
-      signal?.removeEventListener('abort', stop);
+      try {
+        await iterator.return?.();
+      } finally {
+        await exit;
+        signal?.removeEventListener('abort', stop);
+        for (const name of ['train.f32', 'validation.f32']) {
+          await unlink(join(scratch, name)).catch((error) => { if (error.code !== 'ENOENT') throw error; });
+        }
+        await rmdir(scratch);
+      }
     }
   },
 

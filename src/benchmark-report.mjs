@@ -25,10 +25,14 @@ function aggregates(run) {
     Array.isArray(matrix) && matrix.length === classes.length &&
     matrix.every((row) => Array.isArray(row) && row.length === classes.length && row.every(count)) &&
     Array.isArray(m.perClass) && m.perClass.length === classes.length, 'Invalid classification evidence');
+  const selective = run.protocol.abstention === true;
+  const abstained = selective ? m.confusionMatrix.abstained : classes.map(() => 0);
+  check(Array.isArray(abstained) && abstained.length === classes.length && abstained.every(count), 'Invalid abstention evidence');
+  const skipped = abstained.reduce((sum, value) => sum + value, 0);
   let sampleCount = 0;
   let correct = 0;
   const perClass = classes.map((name, i) => {
-    const support = matrix[i].reduce((sum, value) => sum + value, 0);
+    const support = matrix[i].reduce((sum, value) => sum + value, abstained[i]);
     const predicted = matrix.reduce((sum, row) => sum + row[i], 0);
     const tp = matrix[i][i];
     sampleCount += support;
@@ -43,8 +47,17 @@ function aggregates(run) {
     return row;
   });
   check(sampleCount > 0 && count(sampleCount) && [m.count, run.total, run.completed].every((n) => n === sampleCount) &&
-    m.correct === correct && same(m.accuracy, correct / sampleCount) && m.abstentionRate === null,
+    m.correct === correct && same(m.accuracy, correct / sampleCount) &&
+    (!selective ? m.abstentionRate === null : same(m.abstentionRate, skipped / sampleCount) &&
+      same(m.selectiveAccuracy, skipped === sampleCount ? null : correct / (sampleCount - skipped))),
   'Reported accuracy or sample count disagrees with the confusion matrix');
+  const critical = run.protocol.criticalConfusion;
+  if (critical) {
+    const a = classes.indexOf(critical[0]), b = classes.indexOf(critical[1]);
+    check(a >= 0 && b >= 0 && a !== b && namesEqual(critical, m.criticalConfusion?.classes) &&
+      m.criticalConfusion.firstAsSecond === matrix[a][b] && m.criticalConfusion.secondAsFirst === matrix[b][a],
+    'Critical confusion evidence disagrees with the confusion matrix');
+  }
   const interval = m.accuracyInterval95;
   check(interval?.method === 'Wilson' && fraction(interval.lower) && fraction(interval.upper) &&
     interval.lower <= m.accuracy + 1e-12 && m.accuracy <= interval.upper + 1e-12, 'Invalid statistical interval');
@@ -71,11 +84,13 @@ function aggregates(run) {
     inferenceCpuMs: { ...measured(resources.inferenceCpuMs > 0 ? resources.inferenceCpuMs : null, 'ms'),
       ...((resources.cpuResolutionLimited || resources.inferenceCpuMs === 0) ? { reason: 'below-timer-resolution' } : {}) },
     sampledPeakRssBytes: measured(resources.sampledPeakRssBytes, 'bytes'),
-    gpuTimeMs: measured(null, 'ms'), vramBytes: measured(null, 'bytes'), abstentionRate: measured(null, 'ratio'),
+    gpuTimeMs: measured(null, 'ms'), vramBytes: measured(null, 'bytes'), abstentionRate: measured(m.abstentionRate, 'ratio'),
+    selectiveAccuracy: measured(selective ? m.selectiveAccuracy : null, 'ratio'),
     accuracyLower95: measured(interval.lower, 'ratio', true), accuracyUpper95: measured(interval.upper, 'ratio', true),
   };
   return {
-    summary, confusionMatrix: { classes, cells: matrix }, perClass,
+    summary, confusionMatrix: { classes, cells: matrix, ...(selective ? { abstained } : {}) }, perClass,
+    ...(critical ? { criticalConfusion: m.criticalConfusion } : {}),
     limitations: { smallSample: sampleCount < 30, sparseClasses: perClass.filter((row) => row.support < 5).map((row) => row.name) },
   };
 }
@@ -172,6 +187,7 @@ export function comparisonCsv(report) {
     for (const [i, line] of row.confusionMatrix.cells.entries())
       for (const [j, n] of line.entries())
         append('confusion', row.confusionMatrix.classes[i], row.confusionMatrix.classes[j], 'samples', measured(n, 'count'));
+    row.confusionMatrix.abstained?.forEach((n, i) => append('abstention', row.confusionMatrix.classes[i], '', 'samples', measured(n, 'count')));
   }
   return table.map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n';
 }

@@ -246,3 +246,10 @@ test('image-only partition preparation passes one thousand records and retains e
   assert.equal(new Set(plan.assignments.map((row) => row.groupId)).size, 1);
   assert.equal((await readdir(join(w.dir, '.ufd-objects'))).length, 1);
 });
+
+test('an older annotation library without splits can open the split planner', async (t) => {
+  const w = await testWorkspace(t);
+  await w.create('Legacy');
+  await writeFile(join(w.dir, '.ufd-datasets.json'), JSON.stringify({ schemaVersion: 1, memberships: {}, annotations: {} }));
+  assert.equal(await w.endpoint('datasets/split?folder=Legacy'), null);
+});

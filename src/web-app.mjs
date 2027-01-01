@@ -188,6 +188,8 @@ export function createUfdServer({
         return json(res, 200, await training.engines(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/selection' && req.method === 'GET')
         return json(res, 200, await training.summary(url.searchParams.get('folder'), url.searchParams.get('engine') ?? undefined));
+      if (url.pathname === '/api/training/estimate' && req.method === 'POST')
+        return json(res, 200, await training.estimate(await body(req)));
       if (url.pathname === '/api/training/weights' && req.method === 'GET')
         return json(res, 200, await training.weights());
       if (url.pathname === '/api/training/weights' && req.method === 'POST')
@@ -216,7 +218,7 @@ export function createUfdServer({
       }
       if (url.pathname === '/api/datasets/split') {
         if (req.method === 'GET') return json(res, 200, await splits.get(url.searchParams.get('folder')));
-        if (req.method === 'POST') return json(res, 200, await splits.prepare(await body(req, 600_000)));
+        if (req.method === 'POST') return json(res, 200, await splits.prepare(await body(req, 1_300_000)));
       }
       if (url.pathname === '/api/datasets/split/lock' && req.method === 'POST')
         return json(res, 200, await splits.lock(await body(req)));

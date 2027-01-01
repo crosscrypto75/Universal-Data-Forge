@@ -1,4 +1,4 @@
-import { visionProtocol, visionBlindStatus } from './vision-blind.mjs';
+import { visionProtocol, visionAbstentionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { protocol as blindProtocol } from './blind-inference.mjs';
 import { sha } from './dataset-library.mjs';
 
@@ -21,6 +21,7 @@ const image = definition('image-classification', 'deterministic', blindProtocol.
 const protocols = Object.freeze([
   image,
   definition('image-classification', 'deterministic', visionProtocol.id, 'image-classification-resnet18/v1'),
+  definition('image-classification', 'deterministic', visionAbstentionProtocol.id, 'image-classification-resnet18-selective/v1'),
   definition('document-recognition', 'deterministic'),
   definition('code', 'deterministic'),
   definition('text-reasoning', 'human'),
@@ -32,7 +33,7 @@ const protocols = Object.freeze([
 export async function benchmarkRegistry() {
   const vision = await visionBlindStatus();
   return { schemaVersion: 1, judges, protocols: protocols.map((spec) =>
-    spec.blindProtocol === visionProtocol.id ? { ...spec, available: !!vision } : spec) };
+    [visionProtocol.id, visionAbstentionProtocol.id].includes(spec.blindProtocol) ? { ...spec, available: !!vision } : spec) };
 }
 export const benchmarkProtocol = (id) => protocols.find((spec) => spec.id === id && spec.available);
 export const protocolForBlindResult = (id) => protocols.find((spec) => spec.blindProtocol === id && spec.available);

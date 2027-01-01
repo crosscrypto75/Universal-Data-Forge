@@ -5,7 +5,8 @@ import { availableParallelism, cpus, freemem, release, totalmem } from 'node:os'
 import { performance } from 'node:perf_hooks';
 import { check, sha } from './dataset-library.mjs';
 import { referenceVault } from './blind-vault.mjs';
-import { inferVisionBlind, visionProtocol, visionBlindStatus } from './vision-blind.mjs';
+import { inferVisionBlind, visionProtocol, visionAbstentionProtocol, visionBlindStatus } from './vision-blind.mjs';
+import { visionFeature } from './torch-vision.mjs';
 import { inferBlind, protocol } from './blind-inference.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -83,11 +84,15 @@ export function blindEvaluation(dataDir, library, training) {
       ? await visionBlindStatus() : null;
     return runs.filter((run) => run.status === 'complete' && run.artifact?.sha256 &&
       ((run.engine === protocol.engine && run.engineVersion === protocol.engineVersion) ||
-      (vision && run.engine === visionProtocol.engine && run.engineVersion === visionProtocol.engineVersion)))
+      (vision && run.engine === visionProtocol.engine && run.engineVersion === visionProtocol.engineVersion &&
+        (run.config?.abstentionTarget == null || run.metrics.at(-1)?.validation.confidencePolicy?.status === 'selected'))))
       .map((run) => ({
         id: run.id, folder: run.folder, classes: run.classes,
         engine: run.engine, sha256: run.artifact.sha256, splitId: run.splitId,
         datasetVersion: run.datasetVersion, finishedAt: run.finishedAt,
+        protocolId: run.engine === visionProtocol.engine
+          ? (run.metrics.at(-1)?.validation.confidencePolicy?.status === 'selected' ? visionAbstentionProtocol.id : visionProtocol.id)
+          : protocol.id,
       }));
   }
 
@@ -122,7 +127,7 @@ export function blindEvaluation(dataDir, library, training) {
     check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
       'Confirm the model fingerprint');
     const trained = await training.get(input.modelId);
-    const profile = trained.engine === visionProtocol.engine ? visionProtocol : protocol;
+    let profile = trained.engine === visionProtocol.engine ? visionProtocol : protocol;
     check(trained.status === 'complete' && trained.engine === profile.engine &&
       trained.engineVersion === profile.engineVersion && trained.artifact?.sha256 === input.modelSha256,
     'Choose a completed, compatible model and confirm its fingerprint');
@@ -143,7 +148,23 @@ export function blindEvaluation(dataDir, library, training) {
         header['fc.weight']?.dtype === 'F32' && JSON.stringify(header['fc.weight'].shape) === JSON.stringify([tensorShape, 512]) &&
         header['fc.bias']?.dtype === 'F32' && JSON.stringify(header['fc.bias'].shape) === JSON.stringify([tensorShape]),
       'Incompatible ResNet-18 Safetensors artifact');
+      check(JSON.stringify(model.config) === JSON.stringify(trained.config), 'The checkpoint options are incompatible');
+      model.blindThreshold = null;
+      if (trained.config?.abstentionTarget != null) {
+        const selected = model.confidencePolicy;
+        check(selected?.status === 'selected' && selected.method === 'validation-softmax-operating-point-v1' &&
+          selected.targetSelectiveAccuracy === trained.config.abstentionTarget && selected.total === trained.counts.validation &&
+          Number.isFinite(selected.threshold) && selected.threshold >= 0.5 && selected.threshold < 1 &&
+          JSON.stringify(selected) === JSON.stringify(trained.metrics.at(-1)?.validation.confidencePolicy),
+        'This model did not establish a validation operating point for abstention');
+        model.blindThreshold = selected.threshold;
+        profile = visionAbstentionProtocol;
+      }
       model.vision = true;
+      model.inputSize = model.config?.inputSize ?? 160;
+      check([32, 160].includes(model.inputSize) && model.inputSize === (trained.config?.inputSize ?? 160),
+        'The model image profile is incompatible');
+      profile = { ...profile, feature: visionFeature(model.inputSize) };
       model.artifactSha256 = trained.artifact.sha256;
       vision = { runtime, weights, artifact: artifact.bytes };
     } else model = JSON.parse(artifact.bytes);
@@ -159,7 +180,9 @@ export function blindEvaluation(dataDir, library, training) {
     'The stored artifact does not match the approved CPU model format or training lineage');
     const session = await vault.authorize(input.folder, model);
     const identity = { ...profile, ...(vision ? { sandbox: 'bubblewrap-cpu', runtime: vision.runtime,
-      backboneSha256: vision.weights.item.sha256 } : {}), splitId: session.splitId, datasetVersion: session.datasetVersion,
+      backboneSha256: vision.weights.item.sha256 } : {}),
+      ...(profile.abstention === true ? { threshold: model.blindThreshold } : {}),
+      ...(model.config?.criticalConfusion ? { criticalConfusion: model.config.criticalConfusion } : {}), splitId: session.splitId, datasetVersion: session.datasetVersion,
       referenceSha256: session.referenceSha256, classes: model.classes };
     return { trained, model, session, identity, vision, comparisonId: sha(JSON.stringify(identity)) };
   }

@@ -16,7 +16,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
     audio: 'Audio', 'structured-data': t('Données structurées', 'Structured data'), other: t('Autres domaines', 'Other domains'),
   };
   const protocolName = (item) => domains[item.domain] +
-    (item.id === 'image-classification-resnet18/v1' ? ' · ResNet-18' : '') + ' v' + item.version;
+    (item.id.includes('resnet18') ? ' · ResNet-18' : '') +
+    (item.id.includes('selective') ? t(' avec abstention', ' with abstention') : '') + ' v' + item.version;
   const judges = {
     deterministic: t('Déterministe', 'Deterministic'), human: t('Humain', 'Human'), model: t('Modèle évaluateur', 'Model judge'),
   };
@@ -79,8 +80,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   folder.onchange = () => {
     picked = [];
     modelChoices.replaceChildren(el('legend', t('Modèles CPU, 2 à 8', 'CPU models, 2 to 8')));
-    const engine = protocol.value === 'image-classification-resnet18/v1' ? 'pytorch-resnet18' : 'ufd-cpu-png';
-    for (const model of models.filter((row) => ':' + row.folder === folder.value && row.engine === engine)) {
+    const descriptor = registry.protocols.find((item) => item.id === protocol.value);
+    for (const model of models.filter((row) => ':' + row.folder === folder.value && row.protocolId === descriptor?.blindProtocol)) {
       const label = el('label', selectedModelName(model) + ' ');
       const box = el('input');
       box.type = 'checkbox';
@@ -153,6 +154,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
       evaluationWallMs: t('Durée du passage d’évaluation', 'Evaluation pass duration'), inferenceCpuMs: t('Temps CPU inférence', 'Inference CPU time'),
       sampledPeakRssBytes: t('RAM RSS maximale observée', 'Maximum observed resident RAM'),
       gpuTimeMs: 'GPU', vramBytes: 'VRAM', abstentionRate: t('Abstention', 'Abstention'),
+      selectiveAccuracy: t('Exactitude des réponses retenues', 'Accuracy on accepted responses'),
       accuracyLower95: t('Wilson 95 % borne basse', 'Wilson 95% lower bound'),
       accuracyUpper95: t('Wilson 95 % borne haute', 'Wilson 95% upper bound'),
     };
@@ -214,8 +216,10 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
           h.ramBytes && metricText({ state: 'measured', unit: 'bytes', value: h.ramBytes }) + t(' de RAM', ' RAM'),
           h.freeRamBytesAtStart != null && metricText({ state: 'measured', unit: 'bytes', value: h.freeRamBytesAtStart }) +
             t(' libres au départ', ' free at start')].filter(Boolean).join(' · ') || unavailable),
-        matrixTable([t('Référence / prédiction', 'Reference / prediction'), ...row.confusionMatrix.classes],
-          row.confusionMatrix.cells.map((line, n) => [row.confusionMatrix.classes[n], ...line])),
+        matrixTable([t('Référence / prédiction', 'Reference / prediction'), ...row.confusionMatrix.classes,
+          ...(row.confusionMatrix.abstained ? [t('Abstention', 'Abstained')] : [])],
+          row.confusionMatrix.cells.map((line, n) => [row.confusionMatrix.classes[n], ...line,
+            ...(row.confusionMatrix.abstained ? [row.confusionMatrix.abstained[n]] : [])])),
         matrixTable([t('Classe', 'Class'), t('Précision', 'Precision'), t('Rappel', 'Recall'), 'F1', 'N'],
           row.perClass.map((entry) => [entry.name, entry.precision === null ? unavailable : percent(entry.precision),
             entry.recall === null ? unavailable : percent(entry.recall), entry.f1 === null ? unavailable : percent(entry.f1), entry.support])));
