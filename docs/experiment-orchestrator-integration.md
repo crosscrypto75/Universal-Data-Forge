@@ -13,7 +13,7 @@ UFD-010 plans → **UFD-011 organises and supervises** → the Training Manager 
 | `machines.mjs` | Transition tables; the only way to change a state |
 | `budget.mjs` | Usage figures, atomic admission of one experiment, unknowns to acknowledge |
 | `evaluation.mjs` | Acceptance, model approval, freeze, final-evaluation grant, provenance nodes |
-| `contract.mjs` | Verification of a UFD-010 manifest and plan |
+| `contract.mjs` | Verification of a UFD-010 manifest and plan (exactly one validation split) |
 | `store.mjs` | `memoryStore`, `fileStore` |
 | `ufd-engine.mjs` | **Real** adapter for the existing Training Manager, split authority, capacity mapping |
 | `demo-engine.mjs` | **Simulated** engine for tests and the demonstration |
@@ -53,6 +53,12 @@ resume(runId, {idempotencyKey, request}) -> {runId}
 verifyArtifact(runId, sha256) -> boolean
 find(idempotencyKey, request, {since, claimed}) -> {status:'found'|'absent'|'ambiguous', runId?}
 ```
+
+An adapter with a fixed target sets `binding {architecture, engine}`: it is part of the approval digest,
+and a run reporting another `executed.engine` has its evidence rejected (`engine-mismatch`).
+`ufdTrainingEngine` takes `architecture {id, version?}` (default: the engine's name) and refuses any
+other (`architecture-not-served`). The Training Manager identifies an engine by name; the weights or
+recipe behind a name are not verified. Approvals given to it before this binding must be given again.
 
 `state` is `running`, `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. Submission errors
 carry `retryable` (nothing created, try later), `definite` (refused) or nothing (**outcome unknown**).
@@ -103,7 +109,10 @@ errs towards waiting.
 ## Persistence and recovery
 
 `fileStore` keeps one JSON document with a checksum, written through a temporary file and a rename,
-under a process lock. The checksum detects damage, not deliberate editing. Single machine only. An
+under a process lock. A document over `maxBytes` (64 MiB) is refused before publication
+(`store-full`, previous state kept). No experiment is launched above 90 % of it
+(`store-nearly-full`), leaving room to record stops. A store that is nevertheless full refuses every
+change, including the one preceding a stop request: an operator must then act on the engine. The checksum detects damage, not deliberate editing. Single machine only. An
 empty lock file left by a crash needs manual removal (the store then reports `store-locked`). The event
 journal keeps the last 5000 entries per campaign.
 
@@ -148,6 +157,9 @@ Each manifest acceptance bound is mandatory and eliminatory, applied to the last
 applied. A missing metric or unverified artifact means `not-evaluable`.
 
 `provenance(id)` returns UFD-007 manifest nodes (accepted by `loadProvenance`), one run per real attempt.
+Each attempt keeps the plan, protocol version, splits, criteria, approval and engine of its launch,
+and its own results once closed; later plans or reruns do not change them. Attempts recorded before
+this rule export `unknown`.
 Checkpoint and artifact digests are in `environment`. Nothing is written to a registry.
 
 ## Later strategies

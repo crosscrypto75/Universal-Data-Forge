@@ -79,7 +79,8 @@ async function prepare(t, { grant = true } = {}) {
     planSplits.push({ id: draft.id, datasetId: 'plants', role, digest: found.digest });
   }
   const target = { folder, splitId: draft.id, engine: 'ufd-cpu-png', classes, device: 'cpu' };
-  const engine = ufdTrainingEngine({ client, target,
+  // The fixtures' architecture is declared as the one this target serves.
+  const engine = ufdTrainingEngine({ client, target, architecture: { id: 'linear' },
     parameterNames: { epochs: 'epochs', batchSize: 'batchSize', learningRate: 'learningRate' } });
   const input = campaign({ seeds: [7, 8], planSplits, datasetVersion: (await selection()).datasetVersion,
     configuration: { epochs: 30, batchSize: 2, learningRate: 0.025 },

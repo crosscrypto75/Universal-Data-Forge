@@ -36,7 +36,7 @@ const alive = (pid) => {
 };
 
 /** Local files. The lock works for processes of one machine, not over a network share. */
-export function fileStore(directory, { lockTimeoutMs = 10_000 } = {}) {
+export function fileStore(directory, { lockTimeoutMs = 10_000, maxBytes = 64 * 1024 ** 2 } = {}) {
   const file = join(directory, 'orchestrator.json');
   const lock = join(directory, 'orchestrator.lock');
   const queue = serialized();
@@ -45,7 +45,7 @@ export function fileStore(directory, { lockTimeoutMs = 10_000 } = {}) {
     let text;
     try {
       const info = await lstat(file);
-      ensure(info.isFile() && !info.isSymbolicLink() && info.size <= 64 * 1024 ** 2, 'corrupt-store');
+      ensure(info.isFile() && !info.isSymbolicLink() && info.size <= maxBytes, 'corrupt-store');
       text = await readFile(file, 'utf8');
     } catch (error) {
       if (error.code === 'ENOENT') return empty();
@@ -93,10 +93,13 @@ export function fileStore(directory, { lockTimeoutMs = 10_000 } = {}) {
   }
 
   async function write(state) {
+    // Checked before anything is published: what cannot be read back is never written.
+    const text = JSON.stringify({ sha256: digest(state), state });
+    ensure(Buffer.byteLength(text) <= maxBytes, 'store-full');
     const temporary = `${file}.${randomUUID()}.tmp`;
     const handle = await open(temporary, 'wx', 0o600);
     try {
-      await handle.writeFile(JSON.stringify({ sha256: digest(state), state }));
+      await handle.writeFile(text);
       await handle.sync();
     } finally {
       await handle.close();
@@ -115,6 +118,7 @@ export function fileStore(directory, { lockTimeoutMs = 10_000 } = {}) {
 
   return {
     read,
+    maxBytes,
     transaction: (change) => queue(async () => {
       await acquire();
       try {

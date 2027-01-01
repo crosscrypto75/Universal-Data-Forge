@@ -105,8 +105,9 @@ export function reserve(state, campaign, experiment, capacity, now) {
   const mine = held.filter((r) => r.campaign === campaign.id);
   if (mine.length >= limits.maxConcurrent) return blocked('concurrency');
   const u = usage(campaign, now);
-  if (!experiment.attempts.length && u.experiments.consumed +
-    mine.filter((r) => r.first).length >= limits.maxExperiments) return blocked('experiment-budget');
+  // Every reservation already has its attempt, so running experiments are counted once.
+  if (!experiment.attempts.length && u.experiments.consumed >= limits.maxExperiments)
+    return blocked('experiment-budget');
 
   const pad = (v) => (known(v) ? v * (1 + margin) : null);
   const reservation = {

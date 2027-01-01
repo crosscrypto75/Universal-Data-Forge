@@ -34,8 +34,12 @@ const SETTINGS = ['epochs', 'batchSize', 'learningRate', 'augmentation', 'classB
 /**
  * `target` fixes the dataset side: { folder, splitId, engine, classes, device }.
  * `parameterNames` maps every planned parameter to a Training Manager setting.
+ * `architecture` ({ id, version? }) is the only planned architecture this target serves; by default
+ * the one named like the engine.
  */
-export function ufdTrainingEngine({ client, target, parameterNames }) {
+export function ufdTrainingEngine({ client, target, parameterNames, architecture = { id: target.engine } }) {
+  const served = (request) => request.architecture?.id === architecture.id &&
+    request.architecture?.version === architecture.version;
   // The Training Manager ignores names it does not know, and the seed comes from the plan.
   for (const name of Object.values(parameterNames))
     ensure(SETTINGS.includes(name), 'unsupported-parameter', name);
@@ -59,11 +63,13 @@ export function ufdTrainingEngine({ client, target, parameterNames }) {
 
   return {
     id: 'ufd-training-manager', version: '1',
+    binding: Object.freeze({ architecture: Object.freeze({ ...architecture }), engine: target.engine }),
     // No idempotency key exists, and a run list cannot prove that a request was never received.
     capabilities: Object.freeze({ idempotency: false, reliableLookup: false, stop: true, resume: true,
       maxConcurrent: 1, telemetry: Object.freeze({ seconds: 'wall-clock', cost: false, perAttempt: true }) }),
     async validate(request) {
       if (request.device !== target.device) return { ok: false, reason: 'device-not-served' };
+      if (!served(request)) return { ok: false, reason: 'architecture-not-served' };
       try { settings(request); } catch (error) { return { ok: false, reason: error.code }; }
       const { engines } = await client.get('training/engines');
       const found = engines.find((e) => e.id === target.engine);
@@ -71,6 +77,8 @@ export function ufdTrainingEngine({ client, target, parameterNames }) {
         ? { ok: true } : { ok: false, reason: 'engine-not-runnable' };
     },
     async submit(request) {
+      // Recovery submits without validating first.
+      if (!served(request)) throw Object.assign(new Error('architecture-not-served'), { definite: true });
       const run = await client.post('training/runs', body(request));
       return { runId: run.id };
     },

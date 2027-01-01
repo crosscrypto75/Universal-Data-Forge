@@ -19,6 +19,8 @@ export function checkPlan(manifestInput, planInput) {
   ensure(splits.some((s) => s.role === 'train') && splits.some((s) => s.role === 'validation') &&
     splits.every((s) => ['train', 'validation'].includes(s.role) && hex(s.digest)),
   'protected-evaluation', 'a plan may only use train and validation splits');
+  ensure(splits.filter((s) => s.role === 'validation').length === 1, 'invalid-plan',
+    'exactly one validation split: evidence and comparison are bound to it');
   const budgets = manifest.budgets;
   ensure(budgets && ['maxExperiments', 'maxExperimentSeconds', 'maxCampaignSeconds', 'maxConcurrent']
     .every((key) => budgets[key] > 0) && budgets.maxCost?.amount >= 0, 'invalid-plan', 'budgets');

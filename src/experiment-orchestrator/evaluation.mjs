@@ -119,32 +119,38 @@ export function evaluationApi({ store, engine, authority, ports, clock, permit, 
     for (const x of Object.values(c.experiments).sort((a, b) => a.order - b.order)) {
       for (const attempt of x.attempts) {
         if (attempt.neverRan) continue;
-        // Results belong to the latest attempt, and only while the experiment has not been queued again.
-        const latest = attempt === x.attempts.at(-1) && !['queued', 'submitting'].includes(x.state);
+        // A closed attempt carries its own results; an open one shows the current ones.
+        const results = attempt.closed ? attempt.results ?? {} : { runId: x.runId,
+          checkpointSha256: x.checkpointSha256, artifactSha256: x.artifactSha256,
+          validationMetrics: x.evidence === 'validation' ? x.epochs.at(-1)?.metrics : undefined };
+        // Attempts recorded without a context are not given today's one.
+        const context = attempt.context;
         nodes.push({
           id: `${c.id}:${x.id}:${attempt.number}`, type: 'run',
           framework: { name: engine.id,
             version: String(attempt.executed?.engineVersion ?? engine.version ?? 'unknown') },
-          hyperparameters: attempt.executed?.config ?? (latest ? x.executed?.config : undefined) ?? x.config,
+          hyperparameters: attempt.executed?.config ?? (attempt.closed ? undefined : x.executed?.config) ?? x.config,
           seeds: [x.seed], startedAt: attempt.startedAt,
           ...(attempt.endedAt ? { finishedAt: attempt.endedAt } : {}),
           status: !attempt.closed ? (x.state === 'unknown' ? 'interrupted' : 'running')
             : ['completed', 'failed', 'cancelled'].includes(attempt.outcome) ? attempt.outcome : 'interrupted',
           executor: engine.id, hardware: { device: attempt.device },
           environment: {
-            campaign: c.id, experiment: x.id, planFingerprint: c.plan.planFingerprint,
-            manifestFingerprint: c.plan.manifestFingerprint, approvedBy: c.approval?.actor ?? '',
+            campaign: c.id, experiment: x.id, planFingerprint: context?.planFingerprint ?? 'unknown',
+            manifestFingerprint: context?.manifestFingerprint ?? 'unknown',
+            approvedBy: context?.approvedBy ?? 'unknown', approvedAt: context?.approvedAt ?? 'unknown',
             seconds: attempt.seconds ?? 'unknown', cost: attempt.cost ?? 'unknown',
-            splits: Object.fromEntries(c.plan.splits.map((s) => [s.role, s.digest])),
-            acceptance: JSON.stringify(c.manifest.acceptance ?? []),
-            ...(latest && x.runId ? { runId: x.runId } : {}),
+            ...(context ? { protocolVersion: context.protocolVersion,
+              splits: Object.fromEntries(context.splits.map((s) => [s.role, s.digest])),
+              acceptance: JSON.stringify(context.acceptance) } : {}),
+            ...(results.runId ? { runId: results.runId } : {}),
             ...(attempt.stopCause ? { stopCause: attempt.stopCause } : {}),
-            ...(latest && x.checkpointSha256 ? { checkpointSha256: x.checkpointSha256 } : {}),
-            ...(latest && x.artifactSha256 ? { artifactSha256: x.artifactSha256 } : {}),
-            ...(latest && x.evidence === 'validation' && x.epochs.length
-              ? { validationMetrics: x.epochs.at(-1).metrics } : {}),
+            ...(results.checkpointSha256 ? { checkpointSha256: results.checkpointSha256 } : {}),
+            ...(results.artifactSha256 ? { artifactSha256: results.artifactSha256 } : {}),
+            ...(results.validationMetrics ? { validationMetrics: results.validationMetrics } : {}),
           },
-          datasets: c.plan.splits.map((s) => ({ id: s.datasetId, splitId: s.id, partition: s.role })),
+          datasets: (context?.splits ?? c.plan.splits)
+            .map((s) => ({ id: s.datasetId, splitId: s.id, partition: s.role })),
         });
       }
     }

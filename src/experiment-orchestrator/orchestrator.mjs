@@ -75,7 +75,8 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     ...(engine.capabilities.telemetry?.cost === false ? ['unmetered-cost'] : [])])].sort(compare);
   // Covers the content, not only the declared fingerprints.
   const approvalDigest = (c) => digest({ plan: c.plan, manifest: c.manifest, policy: c.policy,
-    engine: engine.id, requires: requires(c), experiments: Object.values(c.experiments)
+    engine: engine.id, ...(engine.binding ? { version: engine.version, binding: engine.binding } : {}),
+    requires: requires(c), experiments: Object.values(c.experiments)
       .map((x) => [x.id, x.config, x.seed, x.estimate, x.priority, x.dependsOn]) });
 
   function records(plan, previous = {}) {
@@ -224,6 +225,13 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     });
   }
 
+  // A copy taken at launch: later plans, criteria and approvals must not rewrite this attempt's history.
+  const launchContext = (c) => structuredClone({ planFingerprint: c.plan.planFingerprint,
+    manifestFingerprint: c.plan.manifestFingerprint, protocolVersion: c.manifest.protocolVersion,
+    approvedBy: c.approval.actor, approvedAt: c.approval.at, approvalDigest: c.approval.digest,
+    splits: c.plan.splits, acceptance: c.manifest.acceptance ?? [],
+    engine: { id: engine.id, version: engine.version ?? null, binding: engine.binding ?? null } });
+
   function request(c, x, device) {
     return { experimentId: x.id, campaignId: c.id, architecture: x.architecture, config: x.config,
       seed: x.seed, device, splits: c.plan.splits,
@@ -243,7 +251,10 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         reservedSeconds: x.reservation?.seconds ?? null, reservedCost: x.reservation?.cost ?? null,
         // The engine reports no size: the reserved figure stays charged.
         storageBytes: x.reservation?.storageBytes ?? null,
-        executed: x.executed, stopCause: x.stopCause });
+        executed: x.executed, stopCause: x.stopCause,
+        results: structuredClone({ runId: x.runId, checkpointSha256: x.checkpointSha256,
+          artifactSha256: x.artifactSha256,
+          validationMetrics: x.evidence === 'validation' ? x.epochs.at(-1)?.metrics : undefined }) });
     }
     x.reservation = null;
   };
@@ -259,6 +270,10 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     const chosen = await store.transaction((state) => {
       const c = find(state, id);
       if (c.status !== 'running' || c.approval?.digest !== approvalDigest(c) || c.blocks.length) return null;
+      if (store.maxBytes && Buffer.byteLength(JSON.stringify(state)) > 0.9 * store.maxBytes) {
+        for (const x of Object.values(c.experiments)) if (x.state === 'queued') x.waiting = 'store-nearly-full';
+        return null;
+      }
       const list = Object.values(c.experiments).filter((x) => x.state === 'queued' &&
         x.dependsOn.every((d) => c.experiments[d].state === 'completed'))
         .sort((a, b) => b.priority - a.priority || a.order - b.order);
@@ -277,6 +292,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         const key = digest({ campaign: c.id, experiment: x.fingerprint, attempt });
         x.reservation = result.reservation;
         x.attempts.push({ number: attempt, key, owner, pid: process.pid, device: result.reservation.device,
+          context: launchContext(c),
           startedAt: new Date(clock()).toISOString(), resumeOf: resumeRun,
           base: resumeRun ? { ...x.reported, total: x.elapsedSeconds ?? 0, spent: x.spent ?? 0 } : {} });
         delete x.waiting;
@@ -416,6 +432,13 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     for (const key of ['checkpointSha256', 'artifactSha256'])
       if (hex(observed[key])) x[key] = observed[key];
     if (observed.executed) x.executed = observed.executed;
+    const ran = observed.executed?.engine;
+    if (engine.binding && ran !== undefined && ran !== engine.binding.engine) {
+      x.epochs = [];
+      x.evidence = 'rejected';
+      if (!c.blocks.includes('engine-mismatch')) c.blocks.push('engine-mismatch');
+      log(c)({ type: 'engine-mismatch', subject: x.id });
+    }
     if (observed.state === 'running') {
       if (x.state === 'unknown') set(c, x, 'running', { reason: 'reconciled' });
       return;
