@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkPlan, fileStore, ufdTrainingEngine } from '../src/experiment-orchestrator/index.mjs';
+import { checkPlan, createOrchestrator, fileStore, simulatedEngine, ufdTrainingEngine } from '../src/experiment-orchestrator/index.mjs';
 import { alice, approve, campaign, drive, hash, launch, setup, SPLITS }
   from '../test-support/orchestrator-fixtures.mjs';
 
@@ -169,4 +169,70 @@ test('review: a stale approval is said, and a full store still stops what runs',
 test('review: two planned names never map to one setting', () => {
   assert.throws(() => ufdTrainingEngine({ client: {}, target: { engine: 'e' },
     parameterNames: { accumulation: 'accumulation', microSteps: 'accumulation' } }), { code: 'ambiguous-parameter' });
+});
+
+test('cycle 3: another engine neither forgets, queries, stops nor relaunches an existing run', async () => {
+  for (const lost of [true, false]) {
+    const first = simulatedEngine({ capabilities: { reliableLookup: true } });
+    first.binding = bound('x');
+    const c = await setup({ spec: { seeds: [1] }, options: { engine: first } });
+    if (lost) first.fail('submit', { after: true });
+    await launch(c);
+    const other = simulatedEngine({ capabilities: { reliableLookup: true } });
+    other.binding = bound('y');
+    const next = createOrchestrator({ ...c.deps, engine: other });
+    await next.recover();
+    await next.tick();
+    const x = async () => (await next.status(c.id)).experiments[0];
+    assert.equal((await x()).state, 'unknown');
+    assert.ok((await x()).reservation);
+    await assert.rejects(next.rerun(c.id, c.ids[0], { ...alice, reason: 'r' }), { code: 'invalid-transition' });
+    await assert.rejects(next.replacePlan(c.id, { ...c.input, ...alice }));
+    if (!lost) await assert.rejects(next.resolveUnknown(c.id, c.ids[0], { ...alice, runId: 'sim-1' }),
+      { code: 'engine-mismatch' });
+    assert.equal(other.runs.size, 0);
+    assert.equal([...first.runs.values()][0].state, 'running');
+    // The original engine reconciles it.
+    const back = c.restart();
+    await back.recover();
+    await back.tick();
+    assert.equal((await back.status(c.id)).experiments[0].state, 'running');
+  }
+});
+
+test('cycle 3: a full store stops uncertain runs and runs it cannot record, and confirms nothing', async () => {
+  const full = async () => { throw Object.assign(new Error('store-full'), { code: 'store-full' }); };
+  const c = await setup({ spec: { seeds: [1] } });
+  await launch(c);
+  const status = c.engine.status;
+  c.engine.status = async () => ({ state: 'unknown' });
+  await c.orchestrator.tick();
+  c.engine.status = status;
+  c.store.transaction = full;
+  await assert.rejects(c.orchestrator.tick(), { code: 'store-full' });
+  assert.equal([...c.engine.runs.values()][0].state, 'cancelled');
+  const x = (await c.orchestrator.status(c.id)).experiments[0];
+  assert.equal(x.state, 'unknown');
+  assert.ok(x.reservation);
+
+  const d = await setup({ spec: { seeds: [1] } });
+  await approve(d.orchestrator, d.id);
+  await d.orchestrator.start(d.id);
+  const transaction = d.store.transaction;
+  const submit = d.engine.submit;
+  d.engine.submit = async (...args) => { const answer = await submit(...args); d.store.transaction = full; return answer; };
+  await assert.rejects(d.orchestrator.tick(), { code: 'store-full' });
+  d.store.transaction = transaction;
+  assert.equal([...d.engine.runs.values()][0].state, 'cancelled');
+  assert.ok((await d.orchestrator.status(d.id)).experiments[0].reservation);
+});
+
+test('cycle 3: the receipt carries the architecture version, and none is invented', async () => {
+  const c = await setup({ spec: { seeds: [1] } });
+  await launch(c);
+  assert.ok(!('architectureVersion' in (await runs(c))[0].environment));
+  await c.store.transaction((s) => {
+    for (const x of Object.values(s.campaigns[c.id].experiments)) x.architecture = { id: 'linear', version: '7' };
+  });
+  assert.equal((await runs(c))[0].environment.architectureVersion, '7');
 });

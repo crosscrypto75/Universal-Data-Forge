@@ -352,7 +352,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
               : { unknown: true };
         }
       }
-      await change(id, (c) => {
+      await recorded(id, (c) => {
         const x = item(c, experimentId);
         // A concurrent reconciliation may have marked it unknown; the answer still counts.
         const waiting = x.state === 'submitting' || (x.state === 'unknown' && !x.runId);
@@ -372,14 +372,22 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
           discard(x);
           set(c, x, 'failed', { reason: outcome.failed });
         } else if (x.state !== 'unknown') set(c, x, 'unknown', { reason: 'submission-outcome-unknown' });
-      });
+      }, outcome.runId);
       return !outcome.retry && !outcome.block;
     } finally {
       inFlight.delete(key);
     }
   }
 
+  // Run identifiers mean nothing to another engine: it is neither asked nor told anything about them.
+  const ours = (x) => sameEngine(x.attempts.at(-1)?.context);
+
   async function requestStop(id, experimentId, intent, cause) {
+    const record = find(await store.read(), id);
+    if (!ours(item(record, experimentId))) {
+      await change(id, (c) => log(c)({ type: 'stop-engine-mismatch', subject: experimentId, cause }));
+      return false;
+    }
     const runId = await change(id, (c) => {
       const x = item(c, experimentId);
       if (!['running', 'stopping'].includes(x.state)) return null;
@@ -411,6 +419,15 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     const snapshot = find(await store.read(), id);
     for (const x of Object.values(snapshot.experiments)) {
       if (!['running', 'stopping', 'unknown'].includes(x.state) || !x.runId) continue;
+      if (!ours(x)) {
+        // Still possibly running there: uncertain, its reservation kept.
+        await change(id, (c) => {
+          const held = item(c, x.id);
+          if (held.state !== 'unknown') set(c, held, 'unknown', { reason: 'engine-mismatch' });
+          held.waiting = 'engine-mismatch';
+        });
+        continue;
+      }
       let observed;
       try { observed = await engine.status(x.runId); } catch { observed = null; }
       await change(id, (c) => apply(c, item(c, x.id), x.runId, observed));
@@ -473,7 +490,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     const c = find(await store.read(), id);
     for (const x of Object.values(c.experiments)) {
       // A stop request may have been lost; asking again is harmless.
-      if (x.state === 'stopping' && engine.capabilities.stop) await engine.stop(x.runId).catch(() => {});
+      if (x.state === 'stopping' && engine.capabilities.stop && ours(x)) await engine.stop(x.runId).catch(() => {});
       if (x.state !== 'running') continue;
       if (c.status === 'cancelling') await requestStop(id, x.id, 'cancel', 'manual');
       else if (x.evidence === 'rejected') await requestStop(id, x.id, 'stop', 'unexpected-evaluation-set');
@@ -561,7 +578,17 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     if (!engine.capabilities.stop) return;
     for (const c of Object.values((await store.read()).campaigns))
       for (const x of Object.values(c.experiments))
-        if (['running', 'stopping'].includes(x.state) && x.runId) await engine.stop(x.runId).catch(() => {});
+        if (['running', 'stopping', 'unknown'].includes(x.state) && x.runId && ours(x))
+          await engine.stop(x.runId).catch(() => {});
+  }
+
+  // A run whose identifier cannot be recorded would be lost: it is asked to stop.
+  async function recorded(id, work, runId) {
+    try { return await change(id, work); } catch (error) {
+      if (error.code === 'store-full' && runId && engine.capabilities.stop)
+        await engine.stop(runId).catch(() => {});
+      throw error;
+    }
   }
 
   function tick() {
@@ -674,13 +701,13 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
               ? await engine.resume(attempt.resumeOf, { idempotencyKey: attempt.key, request: body })
               : await engine.submit(body, { idempotencyKey: attempt.key });
             found = { status: 'found', runId: answer.runId };
-          } else if (engine.find) {
+          } else if (engine.find && sameEngine(attempt.context)) {
             const claimed = Object.values(state.campaigns).flatMap((o) =>
               Object.values(o.experiments).map((e) => e.runId).filter(Boolean));
             found = await engine.find(attempt.key, body, { since: attempt.startedAt, claimed });
           }
         } catch { found = { status: 'unknown' }; }
-        await change(c.id, (record) => {
+        await recorded(c.id, (record) => {
           const target = item(record, x.id);
           if (!['submitting', 'unknown'].includes(target.state) || target.runId) return;
           if (found.status === 'found') {
@@ -691,7 +718,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
             target.reservation = null;
             set(record, target, 'queued', { reason: 'never-submitted' });
           } else if (target.state !== 'unknown') set(record, target, 'unknown', { reason: 'needs-intervention' });
-        });
+        }, found.status === 'found' ? found.runId : null);
       }
       await sync(c.id);
     }
@@ -705,6 +732,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
       const x = item(c, experimentId);
       ensure(x.state === 'unknown', 'invalid-transition', x.state);
       if (runId) {
+        ensure(ours(x), 'engine-mismatch', 'the run belongs to the engine of the attempt');
         ensure(!Object.values(state.campaigns).some((o) => Object.values(o.experiments)
           .some((e) => e !== x && e.runId === runId)), 'invalid-input', 'that run belongs to another experiment');
         x.runId = String(runId);

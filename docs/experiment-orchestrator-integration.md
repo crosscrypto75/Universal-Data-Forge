@@ -60,7 +60,13 @@ and a run reporting another `executed.engine` has its evidence rejected (`engine
 other (`architecture-not-served`). The Training Manager identifies an engine by name; the weights or
 recipe behind a name are not verified. Recovery resubmits only under a current approval and the engine
 of the attempt; a checkpoint is not continued on another binding. `parameterNames` may not map two
-names to one setting (`ambiguous-parameter`). Approvals given to it before this binding must be given again.
+names to one setting (`ambiguous-parameter`).
+
+A run is only ever asked about, or stopped, through the engine of its attempt (same id and binding).
+Under another one it becomes `unknown` (`engine-mismatch`), keeps its reservation and cannot be
+launched again; restore the original engine to reconcile it, or a person declares it with
+`resolveUnknown(..., {notSubmitted: true})`. A run under a foreign engine gets no stop request, even
+when the store is full. Approvals given to it before this binding must be given again.
 
 `state` is `running`, `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. Submission errors
 carry `retryable` (nothing created, try later), `definite` (refused) or nothing (**outcome unknown**).
@@ -83,6 +89,11 @@ Campaign: `registered → approved → running ⇄ paused → completed → clos
 Experiment: `pending → queued → submitting → running → completed|failed`;
 `running → stopping → suspended|stopped|cancelled`; `interrupted` and `unknown` for what is not
 under control. `excluded` is a configuration the plan deferred or rejected: only a new plan changes it.
+
+## Validation splits
+
+Exactly one validation split per plan. UFD-010 can build plans with several: they are refused here
+(`invalid-plan`), so such a campaign must be planned with one.
 
 ## Invariants
 
@@ -115,7 +126,9 @@ under a process lock. A document over `maxBytes` (64 MiB) is refused before publ
 (`store-full`, previous state kept). No experiment is launched above 90 % of it
 (`store-nearly-full`) and no campaign is registered or replaced there, leaving room to record stops.
 If the store fills all the same, `tick()` asks the engine to stop every active run without needing a
-write and throws `store-full`; an operator must then make room. The checksum detects damage, not deliberate editing. Single machine only. An
+write, including runs recorded as `unknown` and a run whose identifier could not be recorded, and
+throws `store-full`; an operator must then make room. A stop request is not a stop: states and
+reservations are unchanged until the engine confirms. The checksum detects damage, not deliberate editing. Single machine only. An
 empty lock file left by a crash needs manual removal (the store then reports `store-locked`). The event
 journal keeps the last 5000 entries per campaign.
 
@@ -160,7 +173,7 @@ Each manifest acceptance bound is mandatory and eliminatory, applied to the last
 applied. A missing metric or unverified artifact means `not-evaluable`.
 
 `provenance(id)` returns UFD-007 manifest nodes (accepted by `loadProvenance`), one run per real attempt.
-Each attempt keeps the plan, protocol version, splits, criteria, approval and engine of its launch,
+Runs carry `architecture` and `architectureVersion` (absent when the plan names none). Each attempt keeps the plan, protocol version, splits, criteria, approval and engine of its launch,
 and its own results once closed; later plans or reruns do not change them. Attempts recorded before
 this rule export `unknown`.
 Checkpoint and artifact digests are in `environment`. Nothing is written to a registry.

@@ -140,8 +140,11 @@ export function evaluationApi({ store, engine, authority, ports, clock, permit, 
           executor: context?.engine.id ?? engine.id, hardware: { device: attempt.device },
           environment: {
             campaign: c.id, experiment: x.id, architecture: x.architecture.id,
+            ...(x.architecture.version !== undefined ? { architectureVersion: x.architecture.version } : {}),
             ...(context?.engine.binding ? { boundEngine: context.engine.binding.engine,
-              boundArchitecture: context.engine.binding.architecture.id } : {}), planFingerprint: context?.planFingerprint ?? 'unknown',
+              boundArchitecture: context.engine.binding.architecture.id,
+              ...(context.engine.binding.architecture.version !== undefined
+                ? { boundArchitectureVersion: context.engine.binding.architecture.version } : {}) } : {}), planFingerprint: context?.planFingerprint ?? 'unknown',
             manifestFingerprint: context?.manifestFingerprint ?? 'unknown',
             approvedBy: context?.approvedBy ?? 'unknown', approvedAt: context?.approvedAt ?? 'unknown',
             seconds: attempt.seconds ?? 'unknown', cost: attempt.cost ?? 'unknown',
