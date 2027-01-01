@@ -51,3 +51,21 @@ No estimate was checked against a real training or inference.
 - Check the estimation heuristics before showing them to users.
 - UFD-005 to UFD-008 are not dependencies. UFD-007 and 008 hardware fields could be filled from an
   inventory at integration.
+
+## Corrections (CLAUDE-UFD-COR-001)
+
+Commits `106e138`, `436ceda`. Dot findings B009-01 to 04 corrected. B009-X1 and X2 are corrected on
+the planner side only (`deviceEstimate`): the UFD-010 adapter still shows both until it calls it.
+Contract changes are in `resource-planner-integration.md`. Tests: `node --test` 132 passed, 0 failed.
+Regressions: `test/resource-planner-corrections.test.mjs`.
+
+Residual limits, open after the second and last allowed cycle:
+
+- `recommendations[].requiredUpperBytesAfter` uses the device need only, not the reserved figure: it
+  can announce a saving that the reservation does not have.
+- One source saying `shared` and another `unified` is treated as a contradiction (`unknown`, both
+  memories reserved). Cautious but wrong; introduced by the second cycle.
+- A memory-type contradiction is missed if the merge replaces the device's model name.
+- One reviewer run reported 131/132 once, test not captured; seven further full runs passed 132/132.
+- Shared-memory reservation takes the larger need, assuming no simultaneous host staging copy.
+- No estimate was calibrated against a measurement; no GPU was used.
