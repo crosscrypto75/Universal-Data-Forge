@@ -220,3 +220,166 @@ test('T013-02: one key, one request', async () => {
     assert.deepEqual(await resources.reserve({ ...order, ...change }), { granted: false, reason: 'lease-conflict' });
   assert.equal((await resources.held()).a.ramBytes, 10);
 });
+
+const first = async (c) => Object.keys((await c.deps.store.read()).instances)[0];
+const slowLoad = (residency) => {
+  const entered = gate();
+  const resume = gate();
+  const engine = simulatedEngine({ capabilities: { residency },
+    behaviour: { load: async () => { entered.open(); await resume.promise; } } });
+  return { engine, entered, resume };
+};
+
+test('review: another manager stopping or recovering during a load leaves no unaccounted model', async () => {
+  for (const order of ['stop', 'recover']) {
+    const { engine, entered, resume } = slowLoad('server');
+    const c = await setup({ engine });
+    await c.deployment('one');
+    const launch = c.manager.start('one', { ...admin, key: 'k' });
+    await entered.promise;
+    const id = await first(c);
+    const other = createDeploymentManager(c.deps);
+    if (order === 'stop') await other.stop(id, admin); else await other.recover();
+    assert.equal(await count(c), 1, order);
+    resume.open();
+    await launch;
+    assert.equal(engine.loaded.size, order === 'stop' ? 0 : 1, order);
+    assert.equal(await count(c), engine.loaded.size, order);
+  }
+});
+
+test('review: a store write which never answers does not hold back a stop or a revocation', async () => {
+  for (const order of ['stop', 'revocation']) {
+    const inner = memoryStore();
+    let hang = false;
+    const store = { read: inner.read, transaction: (work) => (hang ? new Promise(() => {}) : inner.transaction(work)) };
+    const c = await setup({ store, stopTimeoutMs: 20 });
+    const instance = await c.ready();
+    hang = true;
+    if (order === 'revocation') c.world.models['rev-one'].restrictions = ['revoked'];
+    await assert.rejects(order === 'stop' ? c.manager.stop(instance.id, admin) : c.manager.notifyRevocation(),
+      { code: 'store-unresponsive' });
+    assert.equal(c.deps.engines[0].loaded.size, 0, order);
+    assert.equal(await count(c), 1);
+  }
+});
+
+test('review: a fallback, a queued request and a sweep all obey the host minimum', async () => {
+  let level = 'in-process';
+  const strong = simulatedEngine({ id: 'strong', isolation: 'sandbox' });
+  const weak = simulatedEngine({ id: 'weak' });
+  const c = await setup({ minimumIsolation: () => level, engine: weak });
+  await c.deployment('spare');
+  await c.manager.start('spare', { ...admin, key: 'k' });
+  await c.deployment('main', { fallback: 'spare' });
+  level = 'sandbox';
+  await assert.rejects(c.manager.submit({ requestId: 'r', target: { deploymentId: 'main' }, items: [text()] }, app));
+
+  const started = gate();
+  const resume = gate();
+  level = 'in-process';
+  const d = await setup({ minimumIsolation: () => level,
+    behaviour: { infer: async () => { started.open(); await resume.promise; } } });
+  await d.ready();
+  const ask = (requestId) => d.manager.submit(
+    { requestId, target: { deploymentId: 'one' }, items: [text()] }, app);
+  const running = await ask('a');
+  await started.promise;
+  const queued = await ask('b');
+  level = 'sandbox';
+  resume.open();
+  assert.equal((await running.done).status, 'discarded');
+  assert.notEqual((await queued.done).status, 'succeeded');
+
+  level = 'in-process';
+  const e = await setup({ minimumIsolation: () => level });
+  await e.ready();
+  level = undefined;
+  await e.manager.sweep();
+  assert.equal(e.deps.engines[0].loaded.size, 0);
+  assert.equal(await count(e), 0);
+  assert.equal(strong.loaded.size, 0);
+});
+
+test('review: a load under way does not lift a suspension which came after it', async () => {
+  const c = await setup();
+  await c.deployment('one', { loadOnDemand: true });
+  const check = c.deps.provenance.check;
+  const held = gate();
+  const resume = gate();
+  let calls = 0;
+  c.deps.provenance.check = async (...args) => {
+    if (++calls === 2) { held.open(); await resume.promise; }
+    return check(...args);
+  };
+  const launch = c.manager.start('one', { ...admin, key: 'k' });
+  await held.promise;
+  c.world.down.rights = true;
+  const sweeping = c.manager.sweep();
+  await pause();
+  c.world.down.rights = false;
+  resume.open();
+  await Promise.all([launch, sweeping]);
+  assert.notEqual((await c.deps.store.read()).deployments.one.suspended, null);
+  await assert.rejects(c.manager.submit({ requestId: 'r', target: { deploymentId: 'one' }, items: [text()] }, app),
+    { code: 'suspended' });
+});
+
+test('review: a stop left unconfirmed is asked again, and one overtaken by a failed write still wins', async () => {
+  let failures = 1;
+  const c = await setup({ stopTimeoutMs: 20,
+    behaviour: { unload: () => (failures-- > 0 ? new Promise(() => {}) : undefined) } });
+  const instance = await c.ready();
+  assert.equal((await c.manager.stop(instance.id, admin)).state, 'unknown');
+  await c.manager.sweep();
+  assert.equal((await record(c, instance.id)).state, 'stopped');
+  assert.equal(await count(c), 0);
+
+  const { engine, entered, resume } = slowLoad('process-memory');
+  const store = breakable();
+  const d = await setup({ engine, store, stopTimeoutMs: 20 });
+  await d.deployment('one');
+  const launch = d.manager.start('one', { ...admin, key: 'k' });
+  await entered.promise;
+  store.broken = true;
+  await assert.rejects(d.manager.stop(await first(d), admin), { code: 'store-full' });
+  store.broken = false;
+  resume.open();
+  assert.notEqual((await launch).state, 'ready');
+  assert.equal(engine.loaded.size, 0);
+  assert.equal(await count(d), 0);
+});
+
+test('review: a stop overtaken by a load still stops', async () => {
+  const c = await setup({ budget: { ramBytes: 5 } });
+  await c.deployment('one');
+  const waiting = await c.manager.start('one', { ...admin, key: 'k' });
+  assert.equal(waiting.state, 'waiting');
+  c.deps.resources.reserve = async () => ({ granted: true });
+  const read = c.deps.store.read;
+  const slow = gate();
+  let once = true;
+  c.deps.store.read = async () => {
+    const state = await read();
+    if (once) { once = false; await slow.promise; }
+    return state;
+  };
+  const stopping = c.manager.stop(waiting.id, admin);
+  await pause();
+  await c.manager.sweep();
+  slow.open();
+  assert.equal((await stopping).state, 'stopped');
+  assert.equal(c.deps.engines[0].loaded.size, 0);
+});
+
+test('review: a doubt raised by another manager is lifted by the owner which sees the model', async () => {
+  for (const residency of ['process-memory', 'server']) {
+    const c = await setup({ engine: simulatedEngine({ capabilities: { residency } }) });
+    const instance = await c.ready();
+    await createDeploymentManager(c.deps).recover();
+    assert.equal((await record(c, instance.id)).state, 'unknown');
+    await c.manager.sweep();
+    assert.equal((await record(c, instance.id)).state, 'ready');
+    assert.equal(await count(c), 1);
+  }
+});
