@@ -5,6 +5,7 @@ import { availableParallelism, cpus, freemem, release, totalmem } from 'node:os'
 import { performance } from 'node:perf_hooks';
 import { check, sha } from './dataset-library.mjs';
 import { referenceVault } from './blind-vault.mjs';
+import { inferVisionBlind, visionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { inferBlind, protocol } from './blind-inference.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -77,9 +78,12 @@ export function blindEvaluation(dataDir, library, training) {
   }
 
   async function models() {
-    return (await training.list()).filter((run) =>
-      run.status === 'complete' && run.engine === protocol.engine &&
-      run.engineVersion === protocol.engineVersion && run.artifact?.sha256)
+    const runs = await training.list();
+    const vision = runs.some((run) => run.status === 'complete' && run.engine === visionProtocol.engine)
+      ? await visionBlindStatus() : null;
+    return runs.filter((run) => run.status === 'complete' && run.artifact?.sha256 &&
+      ((run.engine === protocol.engine && run.engineVersion === protocol.engineVersion) ||
+      (vision && run.engine === visionProtocol.engine && run.engineVersion === visionProtocol.engineVersion)))
       .map((run) => ({
         id: run.id, folder: run.folder, classes: run.classes,
         engine: run.engine, sha256: run.artifact.sha256, splitId: run.splitId,
@@ -87,15 +91,16 @@ export function blindEvaluation(dataDir, library, training) {
       }));
   }
 
-  async function execute(ticket, model, session) {
+  async function execute(ticket, model, session, vision) {
     const { run, controller } = ticket;
     const outcome = {};
     const started = performance.now();
     try {
-      const observed = await inferBlind({
-        weights: model.weights, outputs: model.classes.length, inputs: session.inputs(),
-        signal: controller.signal, onProgress: (completed) => { run.completed = completed; },
-      });
+      const options = { inputs: session.inputs(), signal: controller.signal,
+        onProgress: (completed) => { run.completed = completed; } };
+      const observed = vision
+        ? await inferVisionBlind({ ...options, model, ...vision })
+        : await inferBlind({ ...options, weights: model.weights, outputs: model.classes.length });
       outcome.metrics = session.finish(observed.predictions);
       outcome.measurements = {
         ...observed.resources, evaluationWallMs: performance.now() - started,
@@ -117,30 +122,51 @@ export function blindEvaluation(dataDir, library, training) {
     check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
       'Confirm the model fingerprint');
     const trained = await training.get(input.modelId);
-    check(trained.status === 'complete' && trained.engine === protocol.engine &&
-      trained.engineVersion === protocol.engineVersion && trained.artifact?.sha256 === input.modelSha256,
+    const profile = trained.engine === visionProtocol.engine ? visionProtocol : protocol;
+    check(trained.status === 'complete' && trained.engine === profile.engine &&
+      trained.engineVersion === profile.engineVersion && trained.artifact?.sha256 === input.modelSha256,
     'Choose a completed, compatible model and confirm its fingerprint');
     const artifact = await training.artifact(trained.id, 'model');
-    const model = JSON.parse(artifact.bytes);
-    check(model.schemaVersion === 1 && model.engine === protocol.engine &&
-      model.engineVersion === protocol.engineVersion && model.feature === protocol.feature &&
+    let model, vision;
+    if (profile === visionProtocol) {
+      const runtime = await visionBlindStatus();
+      check(runtime, 'Restricted PyTorch inference is unavailable');
+      check(runtime.preprocess.pillow === trained.runtime?.pillow, 'The recorded image preprocessing runtime is unavailable');
+      check(artifact.bytes.length >= 8, 'Invalid Safetensors artifact');
+      const length = Number(artifact.bytes.readBigUInt64LE());
+      check(length > 0 && length <= artifact.bytes.length - 8, 'Invalid Safetensors header');
+      const header = JSON.parse(artifact.bytes.subarray(8, 8 + length));
+      model = JSON.parse(header.__metadata__.ufd);
+      const weights = await training.verifyWeights(trained.pretrained?.id);
+      const tensorShape = trained.classes.length;
+      check(model.format === 'ufd-resnet18-head-v1' && model.pretrained?.sha256 === weights.item.sha256 &&
+        header['fc.weight']?.dtype === 'F32' && JSON.stringify(header['fc.weight'].shape) === JSON.stringify([tensorShape, 512]) &&
+        header['fc.bias']?.dtype === 'F32' && JSON.stringify(header['fc.bias'].shape) === JSON.stringify([tensorShape]),
+      'Incompatible ResNet-18 Safetensors artifact');
+      model.vision = true;
+      model.artifactSha256 = trained.artifact.sha256;
+      vision = { runtime, weights, artifact: artifact.bytes };
+    } else model = JSON.parse(artifact.bytes);
+    check(model.schemaVersion === 1 && model.engine === profile.engine &&
+      model.engineVersion === profile.engineVersion && model.feature === profile.feature &&
       model.splitId === trained.splitId && model.datasetVersion === trained.datasetVersion &&
       Array.isArray(model.classes) && model.classes.length >= 2 && model.classes.length <= 32 &&
       model.classes.every((name) => typeof name === 'string' && name.length > 0 && name.length <= 160) &&
       new Set(model.classes).size === model.classes.length &&
       JSON.stringify(model.classes) === JSON.stringify(trained.classes) &&
-      Array.isArray(model.weights) && model.weights.length === model.classes.length * 433 &&
-      model.weights.every((weight) => Number.isFinite(weight) && Math.abs(weight) <= 1e6),
+      (vision || (Array.isArray(model.weights) && model.weights.length === model.classes.length * 433 &&
+      model.weights.every((weight) => Number.isFinite(weight) && Math.abs(weight) <= 1e6))),
     'The stored artifact does not match the approved CPU model format or training lineage');
     const session = await vault.authorize(input.folder, model);
-    const identity = { ...protocol, splitId: session.splitId, datasetVersion: session.datasetVersion,
+    const identity = { ...profile, ...(vision ? { sandbox: 'bubblewrap-cpu', runtime: vision.runtime,
+      backboneSha256: vision.weights.item.sha256 } : {}), splitId: session.splitId, datasetVersion: session.datasetVersion,
       referenceSha256: session.referenceSha256, classes: model.classes };
-    return { trained, model, session, identity, comparisonId: sha(JSON.stringify(identity)) };
+    return { trained, model, session, identity, vision, comparisonId: sha(JSON.stringify(identity)) };
   }
 
   async function inspect(input) {
-    const { comparisonId } = await prepare(input);
-    return { comparisonId };
+    const { comparisonId, identity } = await prepare(input);
+    return { comparisonId, protocolId: identity.id };
   }
 
   function claim() {
@@ -159,7 +185,7 @@ export function blindEvaluation(dataDir, library, training) {
     const ticket = { controller: new AbortController() };
     active = ticket;
     try {
-      const { trained, model, session, identity, comparisonId } = await prepare(input);
+      const { trained, model, session, identity, comparisonId, vision } = await prepare(input);
       const run = {
         schemaVersion: 1, id: randomUUID(), status: 'running', startedAt: new Date().toISOString(),
         folder: session.folder, protocol: identity, comparisonId,
@@ -169,7 +195,7 @@ export function blindEvaluation(dataDir, library, training) {
       };
       ticket.run = run;
       await save(run);
-      ticket.task = execute(ticket, model, session).catch((error) => ({ ...run, status: 'failed',
+      ticket.task = execute(ticket, model, session, vision).catch((error) => ({ ...run, status: 'failed',
         error: 'Could not persist evaluation history: ' + (error.code ?? 'storage error') }));
       return structuredClone(run);
     } catch (error) {

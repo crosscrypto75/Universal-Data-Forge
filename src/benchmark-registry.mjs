@@ -1,3 +1,4 @@
+import { visionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { protocol as blindProtocol } from './blind-inference.mjs';
 import { sha } from './dataset-library.mjs';
 
@@ -7,9 +8,9 @@ export const judges = Object.freeze([
   Object.freeze({ id: 'model', version: 1, available: false }),
 ]);
 
-function definition(domain, judge, interpreter = null) {
+function definition(domain, judge, interpreter = null, id = domain + '/v1') {
   const spec = {
-    id: domain + '/v1', domain, version: 1, judge,
+    id, domain, version: 1, judge,
     blindProtocol: interpreter,
     available: interpreter !== null,
   };
@@ -19,6 +20,7 @@ function definition(domain, judge, interpreter = null) {
 const image = definition('image-classification', 'deterministic', blindProtocol.id);
 const protocols = Object.freeze([
   image,
+  definition('image-classification', 'deterministic', visionProtocol.id, 'image-classification-resnet18/v1'),
   definition('document-recognition', 'deterministic'),
   definition('code', 'deterministic'),
   definition('text-reasoning', 'human'),
@@ -27,6 +29,10 @@ const protocols = Object.freeze([
   definition('other', 'human'),
 ]);
 
-export const benchmarkRegistry = () => ({ schemaVersion: 1, protocols, judges });
+export async function benchmarkRegistry() {
+  const vision = await visionBlindStatus();
+  return { schemaVersion: 1, judges, protocols: protocols.map((spec) =>
+    spec.blindProtocol === visionProtocol.id ? { ...spec, available: !!vision } : spec) };
+}
 export const benchmarkProtocol = (id) => protocols.find((spec) => spec.id === id && spec.available);
 export const protocolForBlindResult = (id) => protocols.find((spec) => spec.blindProtocol === id && spec.available);

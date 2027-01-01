@@ -228,3 +228,21 @@ test('small real PNG variants stay together, and image annotations require human
   assert.equal(plan.counts.train, 2);
   assert.equal((await w.files('Images')).records.find((r) => r.id === a.id).annotation.status, 'verified');
 });
+
+
+test('image-only partition preparation passes one thousand records and retains exact duplicate groups', async (t) => {
+  const w = await testWorkspace(t);
+  const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR2kAAAAASUVORK5CYII=', 'base64');
+  assert.equal((await w.ingest('Scale', 'origin.png', image, 'image')).status, 201);
+  const path = join(w.dir, 'Scale', 'manifest.json');
+  const current = JSON.parse(await readFile(path, 'utf8'));
+  const base = current.records[0];
+  current.records = Array.from({ length: 1001 }, (_, i) =>
+    ({ ...base, id: 'reference-' + i, photoId: 'local:reference-' + i, filename: 'reference-' + i + '.png' }));
+  await writeFile(path, JSON.stringify(current));
+  const plan = await w.endpoint('datasets/split', { folder: 'Scale', privateUse: true });
+  assert.equal(plan.counts.train, 1001);
+  assert.equal(plan.counts.test, 0);
+  assert.equal(new Set(plan.assignments.map((row) => row.groupId)).size, 1);
+  assert.equal((await readdir(join(w.dir, '.ufd-objects'))).length, 1);
+});

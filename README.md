@@ -73,3 +73,9 @@ Open Blind evaluation and select a completed UFD CPU model and its locked datase
 ## Benchmark comparison
 
 In Comparison, choose the image-classification protocol, a locked dataset and at least two trained CPU models with different artifact hashes. Benchmarks run candidates serially through Blind Evaluation. Use the history to select equivalent results, inspect accuracy, class metrics, confusion, latency and observed resources, and export aggregate JSON or CSV. Repeated consultation of the final test can indirectly influence model selection. Use a separate development set for tuning.
+
+## PyTorch vision adapter
+
+Configure an approved local Python environment with PyTorch, torchvision, Pillow and Safetensors. UFD uses the Python on the system path or the absolute interpreter path in UFD_TRAINING_PYTHON. Training lists PyTorch ResNet-18 only after a native torchvision operation succeeds. It lists CUDA devices only after a CUDA operation on that device succeeds. Choose ResNet-18 and confirm the pinned Safetensors download in Training. The classifier fits a head on frozen ImageNet features and exports the head with its base revision and SHA-256, so preserve the matching base cache for offline use.
+
+Blind evaluation requires a separate CPU Python environment with PyTorch, torchvision and Safetensors inside Bubblewrap. On Windows, set UFD_VISION_BLIND_ENV to the absolute, canonical WSL virtual environment path and optionally set UFD_VISION_BLIND_DISTRO to the distro name (Ubuntu by default). On Linux, UFD uses /usr/bin/bwrap. The sandbox capability and local Pillow preprocessing are checked before the ResNet-18 protocol is offered. Without them you can replay validation, while the final test remains sealed. Blind evaluation and benchmarking use a separate ResNet-18 protocol and never compare its results to the V1 linear classifier as equivalent.

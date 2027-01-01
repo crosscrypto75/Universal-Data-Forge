@@ -1,3 +1,4 @@
+import { torchVisionAdapter } from './torch-vision.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -11,7 +12,7 @@ const MiB = 1024 ** 2;
 const pythonProbe = [
   'import importlib.metadata as m, json',
   'packages = {d.metadata["Name"].lower(): d.version for d in m.distributions() if d.metadata.get("Name")}',
-  'print(json.dumps({p: packages.get(p) for p in ["torch", "transformers", "peft"]}))',
+  'print(json.dumps({p: packages.get(p) for p in ["torch", "torchvision", "safetensors", "transformers", "peft"]}))',
 ].join('\n');
 
 async function observePython() {
@@ -52,6 +53,7 @@ export const cpuPngAdapter = {
   task: 'image-classification',
   devices: ['cpu'],
   resume: true,
+  formats: ['png'],
   maxBytes: 2 * MiB,
   maxExamples: 5000,
   maxClasses: 32,
@@ -135,7 +137,7 @@ export const cpuPngAdapter = {
 };
 
 export function engineRegistry() {
-  const adapters = new Map([[cpuPngAdapter.id, cpuPngAdapter]]);
+  const adapters = new Map([[cpuPngAdapter.id, cpuPngAdapter], [torchVisionAdapter.id, torchVisionAdapter]]);
   let detected;
   let checkedAt = 0;
   return {
@@ -143,14 +145,24 @@ export function engineRegistry() {
     async status(refresh = false) {
       if (refresh || !detected || Date.now() - checkedAt > 30_000) {
         checkedAt = Date.now();
-        detected = Promise.all([observePython(), observeGpu()]);
+        detected = Promise.all([observePython(), observeGpu()]).then(async ([python, gpu]) => {
+          const vision = python.packages.torch && python.packages.torchvision && python.packages.safetensors
+            ? await torchVisionAdapter.probe() : null;
+          return [python, gpu, vision];
+        });
       }
-      const [python, gpu] = await detected;
+      const [python, gpu, vision] = await detected;
       const memory = { totalBytes: totalmem(), freeBytes: freemem() };
-      const catalog = [...adapters.values()].map(({ id, version, task, devices, resume, minFreeMemory }) => ({
-        id, version, task, devices, resume, installed: true,
-        runnable: memory.freeBytes >= minFreeMemory,
-      }));
+      const catalog = [...adapters.values()].map((adapter) => {
+        const runtime = adapter.needsWeights ? vision : null;
+        const installed = adapter.needsWeights ? (python.status === 'detected' ? Boolean(python.packages.torch) : null) : true;
+        return {
+          id: adapter.id, version: adapter.version, task: adapter.task, resume: adapter.resume, installed,
+          devices: adapter.needsWeights ? (runtime?.devices.map((device) => device.id) ?? []) : adapter.devices,
+          runtime, needsWeights: !!adapter.needsWeights, formats: adapter.formats,
+          runnable: memory.freeBytes >= adapter.minFreeMemory && (!adapter.needsWeights || Boolean(runtime)),
+        };
+      });
       for (const [id, pkg] of [['pytorch', 'torch'], ['transformers', 'transformers'], ['peft', 'peft']]) {
         const version = python.packages[pkg] ?? null;
         catalog.push({ id, version, installed: python.status === 'detected' ? !!version : null,

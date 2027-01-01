@@ -123,3 +123,18 @@ Supported scope is the UFD CPU PNG classifier and its matching locked split, wit
 | History, plots, JSON and CSV | Verified | Batch records and reports survived restart. Simulated DOM selected two completed evaluations, rendered accuracy and latency bars and downloaded both aggregate exports. Native browser interaction remains unverified. |
 
 Consulting the same final test repeatedly can indirectly tune model choices. This can compromise independence despite keeping its answers and files isolated. Use a separate development set for iteration.
+
+## Training Engine V2 · PyTorch vision
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Local environment and devices | Verified on CPU | The isolated Python environment loaded PyTorch 2.16.0+cpu, torchvision 0.29.2+cpu and Safetensors. A native torchvision operation passed. No CUDA runtime or usable device was present. GPU training remains unverified. |
+| Explicit pretrained weight acquisition | Verified | Selected the pinned timm/resnet18.tv_in1k Safetensors artifact (46,807,446 bytes, BSD-3-Clause). Verified SHA-256 694f673df6520a3158624e8a89af086f59923ee4cd7436fe5bc3bc71d295ad81. A request missing confirmation or using a wrong size was refused without network access. |
+| Real photograph training, persistence and export | Verified | The demo uses 10 photos acquired via Openverse under CC BY 2.0 and CC BY-SA 2.0 with creator and original source preserved. Six train the head, two validate it and two stay in the locked final test. The three-epoch CPU run resumed from its last checkpoint after restart and exported a verified Safetensors head. Validation replay after restart measured 2/2 and loss 0.00010233. A separate test exercised shared decoding for JPEG, PNG and WebP. |
+| Image-only partition scale | Verified with bounded fixtures | A 1,001-entry image dataset prepared successfully. All aliases of the same digest stayed in one group with one object on disk. The configured image-only ceiling is 5,000. Mixed datasets retain the 1,000-item cap. A full 5,000-photo training stress test has not been run. |
+| Isolated PyTorch final evaluation | Verified on CPU with WSL Bubblewrap | A ResNet-18 head evaluated both locked photographs in the approved restricted process and got 2/2. The sandbox admitted only the runtime, fixed runner, pinned base and neutral pixel input. The result is a workflow check, not a performance claim for MycoMap. The PyTorch protocol is unavailable without a compatible isolated runtime and preprocessing. |
+| Versioned ResNet-18 benchmark | Verified | Two CPU heads trained with different seeds, epoch counts and learning rates were evaluated in series with the same locked test and distinct artifact digests. Both scored 2/2. The benchmark rejected these models under the V1 protocol. |
+
+The trained artifact contains only the learned head. Inference also needs the pinned base weights. A hardware backend is listed only for an operation-checked runtime. Existing V1 training, blind evaluation and benchmark protocols remain available.
+
+The dataset, CPU device, curated weights, classes, Safetensors link and benchmark protocol were also inspected through the running app in a simulated DOM. Native browser interaction and GPU training were not verified.

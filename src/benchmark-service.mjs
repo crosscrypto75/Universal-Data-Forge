@@ -127,7 +127,11 @@ export function benchmarkService(dir, evaluation) {
     try {
       const models = input.models.map(({ modelId, modelSha256 }) => ({ modelId, modelSha256 }));
       const identities = [];
-      for (const model of models) identities.push((await evaluation.inspect({ folder: input.folder, ...model })).comparisonId);
+      for (const model of models) {
+        const result = await evaluation.inspect({ folder: input.folder, ...model });
+        check(result.protocolId === spec.blindProtocol, 'Selected model is incompatible with this benchmark protocol');
+        identities.push(result.comparisonId);
+      }
       check(new Set(identities).size === 1, 'Selected models do not share the same locked comparison protocol');
       const run = {
         id: randomUUID(), schemaVersion: 1, folder: input.folder, status: 'running',

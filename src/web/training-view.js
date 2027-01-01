@@ -20,6 +20,24 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   folder.add(new Option(t('Sélectionner un dataset', 'Select a dataset'), ''));
   for (const item of datasets) folder.add(new Option(item.name, ':' + item.folder));
   const engine = control(t('Moteur', 'Engine'), el('select'));
+  const device = control(t('Périphérique', 'Device'), el('select'));
+  const weightsPanel = el('fieldset');
+  weightsPanel.hidden = true;
+  const weightChoice = el('select');
+  const weightDetails = el('p');
+  const weightDownload = button(weightsPanel, t('Télécharger les poids choisis', 'Download selected weights'), async () => {
+    const item = availableWeights.find((row) => row.id === weightChoice.value);
+    if (!item || !window.confirm(t('Confirmer le téléchargement de ', 'Confirm download of ') + item.bytes.toLocaleString() + ' bytes?')) return;
+    downloading = true;
+    syncWeightDetails();
+    try {
+      await api('training/weights', { id: item.id, confirmedBytes: item.bytes, confirmedSha256: item.sha256 });
+      await loadWeights(item.id);
+    } finally { downloading = false; syncWeightDetails(); }
+  });
+  weightChoice.setAttribute('aria-label', t('Modèle et poids initiaux', 'Model and initial weights'));
+  weightsPanel.prepend(el('legend', t('Modèle et poids initiaux', 'Model and initial weights')), weightChoice, weightDetails);
+  form.append(weightsPanel);
   const epochs = control(t('Époques', 'Epochs'), el('input'));
   const batchSize = control(t('Taille du lot', 'Batch size'), el('input'));
   const learningRate = control(t('Taux d’apprentissage', 'Learning rate'), el('input'));
@@ -30,12 +48,12 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   ]) Object.assign(node, { type: 'number', value, min, max, step, required: true });
   const classes = el('fieldset');
   const selectionInfo = el('p');
-  const submit = el('button', t('Lancer l’entraînement CPU', 'Start CPU training'));
+  const submit = el('button', t('Lancer l’entraînement', 'Start training'));
   submit.type = 'submit';
   form.append(classes, selectionInfo, submit);
   const names = {
     'ufd-cpu-png': t('UFD · classification PNG sur CPU', 'UFD · CPU PNG classification'),
-    pytorch: 'PyTorch', transformers: 'Transformers', peft: 'PEFT',
+    'pytorch-resnet18': 'PyTorch · ResNet-18', pytorch: 'PyTorch', transformers: 'Transformers', peft: 'PEFT',
   };
   const phase = {
     loading: t('Chargement des images', 'Loading images'),
@@ -53,14 +71,36 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     epoch: t('Époque enregistrée', 'Epoch saved'), complete: t('Modèle enregistré', 'Model saved'),
     cancelRequested: t('Annulation demandée', 'Cancellation requested'), cancelled: status.cancelled,
     interrupted: status.interrupted, failed: status.failed,
+    validationReplay: t('Validation rejouée depuis le checkpoint', 'Validation replayed from checkpoint'),
   };
   let selection, current = [], choosing = 0, busy = false, polling;
+  let engineChoices = [], availableWeights = [], downloading = false;
+  const activeEngine = () => engineChoices.find((item) => item.id === engine.value);
+  const readyWeight = () => availableWeights.some((item) => item.id === weightChoice.value && item.cached);
+  async function loadWeights(previous) {
+    availableWeights = await api('training/weights');
+    weightChoice.replaceChildren(...availableWeights.map((item) => new Option(
+      [item.architecture, item.repository, item.license].join(' · '), item.id)));
+    if (availableWeights.some((item) => item.id === previous)) weightChoice.value = previous;
+    syncWeightDetails();
+  }
+  function syncWeightDetails() {
+    const item = availableWeights.find((row) => row.id === weightChoice.value);
+    weightDetails.textContent = item ? [item.bytes.toLocaleString() + ' bytes', item.revision, item.sha256,
+      downloading ? t('Téléchargement en cours', 'Downloading') : item.cached ? t('En cache', 'Cached') : ''
+    ].filter(Boolean).join(' · ') : '';
+    weightDownload.disabled = !item || item.cached || downloading;
+    update();
+  }
+  weightChoice.onchange = syncWeightDetails;
+
   const checkboxes = new Map();
   const isActive = (run) => ['preparing', 'running', 'cancelling'].includes(run.status);
   const chosen = () => [...checkboxes].filter(([, box]) => box.checked).map(([name]) => name);
   const formatBytes = (value) => (value / 1024 ** 3).toFixed(2) + ' GiB';
   function update() {
-    submit.disabled = busy || current.some(isActive) || !selection || !engine.value ||
+    submit.disabled = busy || downloading || current.some(isActive) || !selection || !engine.value || !device.value ||
+      (activeEngine()?.needsWeights && !readyWeight()) ||
       chosen().length < 2 || chosen().length > 32;
     engine.disabled = busy || !engine.options.length;
     const enabled = new Set(chosen());
@@ -69,7 +109,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       t('Partition verrouillée', 'Locked split') + ' ' + selection.splitId.slice(0, 12),
       selected.reduce((sum, row) => sum + row.train, 0) + t(' images d’entraînement', ' training images'),
       selected.reduce((sum, row) => sum + row.validation, 0) + t(' images de validation', ' validation images'),
-      selection.excluded + t(' entrées hors critères PNG et classe vérifiée', ' entries outside PNG and verified-class criteria'),
+      selection.excluded + t(' entrées hors formats ou classes admissibles', ' entries outside accepted formats or classes'),
     ].join(' · ') : '';
   }
   async function detect(refresh = false) {
@@ -90,14 +130,28 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
           : t('non installé', 'not installed');
       engines.append(el('p', [names[item.id] ?? item.id, item.version, evidence].filter(Boolean).join(' · ')));
     }
+    engineChoices = detected.engines;
     const previous = engine.value;
     engine.replaceChildren(...detected.engines.filter((item) => item.runnable)
       .map((item) => new Option(names[item.id] ?? item.id, item.id)));
     if (Array.from(engine.options).some((item) => item.value === previous)) engine.value = previous;
-    update();
+    await syncEngine();
+  }
+  async function syncEngine() {
+    const selected = activeEngine();
+    const previous = device.value;
+    device.replaceChildren(...(selected?.devices ?? []).map((id) => new Option(
+      selected?.runtime?.devices.find((item) => item.id === id)?.name ?? id.toUpperCase(), id)));
+    if (Array.from(device.options).some((option) => option.value === previous)) device.value = previous;
+    weightsPanel.hidden = !selected?.needsWeights;
+    batchSize.max = selected?.needsWeights ? 32 : 64;
+    if (Number(batchSize.value) > Number(batchSize.max)) batchSize.value = batchSize.max;
+    if (selected?.needsWeights) await loadWeights(weightChoice.value);
+    await folder.onchange();
   }
   button(section, t('Revérifier les moteurs', 'Refresh engine detection'), () => detect(true));
-  engine.onchange = update;
+  engine.onchange = () => syncEngine().catch(report);
+  device.onchange = update;
   folder.onchange = async () => {
     const request = ++choosing;
     selection = null;
@@ -107,13 +161,13 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     note.textContent = '';
     if (!folder.value) return;
     try {
-      const summary = await api('training/selection?' + new URLSearchParams({ folder: folder.value.slice(1) }));
+      const summary = await api('training/selection?' + new URLSearchParams({ folder: folder.value.slice(1), engine: engine.value }));
       if (request !== choosing || !section.isConnected) return;
       selection = summary;
       classes.append(el('legend', t('Sélection des classes', 'Select classes')));
       if (!summary.classes.length)
-        classes.append(el('p', t('Aucune image PNG avec une classe vérifiée dans ces partitions.',
-          'These partitions contain no PNG with a verified class.')));
+        classes.append(el('p', t('Aucune image compatible avec une classe vérifiée dans ces partitions.',
+          'These partitions contain no compatible image with a verified class.')));
       for (const item of summary.classes) {
         const label = el('label', item.name + ' (' + item.train + ' / ' + item.validation + ') ');
         const box = el('input');
@@ -180,7 +234,30 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
           ' · ' + (logs[entry.message] ?? entry.message) + (entry.epoch == null ? '' : ' ' + entry.epoch)));
         article.append(history);
       }
-      if (run.artifact) article.append(linkFor(run, t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (run.artifact) article.append(linkFor(run, run.pretrained
+        ? t('Télécharger la tête Safetensors', 'Download Safetensors head')
+        : t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (run.pretrained) {
+        article.append(el('p', [run.device, run.runtime?.torch, run.pretrained.repository, run.pretrained.sha256]
+          .filter(Boolean).join(' · ')));
+        const metrics = run.metrics.at(-1)?.resources;
+        if (metrics) article.append(el('p', [
+          Number.isFinite(metrics.cpuMsSinceLaunch) ? (metrics.cpuMsSinceLaunch / 1000).toFixed(2) + ' CPU s' : '',
+          Number.isFinite(metrics.cudaPeakAllocatedBytes)
+            ? (metrics.cudaPeakAllocatedBytes / 1024 ** 2).toFixed(1) + ' MiB CUDA' : '',
+        ].filter(Boolean).join(' · ')));
+        if (run.validationReplay) article.append(el('p', t('Dernière validation rejouée · ', 'Last validation replay · ') +
+          (100 * run.validationReplay.metrics.accuracy).toFixed(1) + '% · ' + run.validationReplay.metrics.count));
+        if (run.status === 'complete') {
+          const replay = button(article, t('Rejouer la validation', 'Replay validation'), async () => {
+            replay.disabled = true;
+            try {
+              await api('training/runs/' + run.id + '/revalidate', {});
+              await refreshRuns();
+            } finally { replay.disabled = false; }
+          }, current.some(isActive));
+        }
+      }
       if (isActive(run))
         button(article, t('Annuler', 'Cancel'), async () => {
           await api('training/runs/' + run.id + '/cancel', {});
@@ -207,7 +284,8 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     update();
     try {
       await api('training/runs', {
-        folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: 'cpu',
+        folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: device.value,
+        ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
         classes: chosen(),
         config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
           learningRate: Number(learningRate.value), seed: Number(seed.value) },

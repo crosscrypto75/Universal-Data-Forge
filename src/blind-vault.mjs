@@ -46,8 +46,10 @@ export function referenceVault(library) {
         JSON.stringify(expected) === JSON.stringify(history), 'Locked reference has changed or is not human verified');
       const target = model.classes.indexOf(expected.fields.class);
       check(target >= 0, 'Model classes do not cover the locked references');
-      check(row.type === 'image' && row.format === 'png' && Number.isSafeInteger(row.bytes) &&
-        row.bytes > 0 && row.bytes <= 2 * 1024 ** 2, 'Locked test contains unsupported inputs for this engine');
+      const formats = model.vision ? ['png', 'jpg', 'jpeg', 'webp'] : ['png'];
+      const limit = (model.vision ? 20 : 2) * 1024 ** 2;
+      check(row.type === 'image' && formats.includes(row.format) && Number.isSafeInteger(row.bytes) &&
+        row.bytes > 0 && row.bytes <= limit, 'Locked test contains unsupported inputs for this engine');
       examples.push({ id: key.blindId, row, target });
     }
     const referenceSha256 = blindSeal(plan, keys);
@@ -83,6 +85,10 @@ export function referenceVault(library) {
             check(stat.size === file.bytes && bytesRead === file.bytes && sha(raw) === file.digest,
               'Stored test file changed after verification');
           } finally { await handle.close(); }
+          if (model.vision) {
+            yield { id, bytes: raw.toString('base64') };
+            continue;
+          }
           const sample = samplePng(raw, 12, 12);
           check(sample, 'Locked test contains unsupported PNG encoding or dimensions');
           yield { id, pixels: Array.from(sample.pixels) };

@@ -1,7 +1,7 @@
 import { blindSeal, isSealedDigest } from './blind-vault.mjs';
 import { randomUUID } from 'node:crypto';
 import { check, sha } from './dataset-library.mjs';
-import { fingerprint, similar } from './dataset-similarity.mjs';
+import { fingerprint, pngBands, similar } from './dataset-similarity.mjs';
 
 const partitions = ['train', 'validation', 'test'];
 const algorithm = 'grouped-v1';
@@ -37,15 +37,31 @@ function connected(rows) {
     if (x !== y) parents[Math.max(x, y)] = Math.min(x, y);
   }
   const anchors = new Map();
+  const images = new Map();
+  const indexedImages = new Set();
+  const texts = [];
   for (const [i, row] of rows.entries()) {
     for (const key of groupKeys(row)) {
       if (anchors.has(key)) merge(i, anchors.get(key));
       else anchors.set(key, i);
     }
-    if (row.fingerprint)
-      for (let j = 0; j < i; j++) {
-        if (root(i) !== root(j) && similar(row.fingerprint, rows[j].fingerprint)) merge(i, j);
+    if (row.fingerprint?.kind === 'png' && !indexedImages.has(row.sha256)) {
+      indexedImages.add(row.sha256);
+      const bands = pngBands(row.fingerprint.bits);
+      const candidates = new Set();
+      for (const band of bands) {
+        if (!images.has(band)) images.set(band, []);
+        const matches = images.get(band);
+        for (const index of matches) candidates.add(index);
+        matches.push(i);
       }
+      for (const candidate of candidates)
+        if (root(i) !== root(candidate) && similar(row.fingerprint, rows[candidate].fingerprint)) merge(i, candidate);
+    } else if (row.fingerprint?.kind === 'text') {
+      for (const candidate of texts)
+        if (root(i) !== root(candidate) && similar(row.fingerprint, rows[candidate].fingerprint)) merge(i, candidate);
+      texts.push(i);
+    }
   }
   const groups = new Map();
   for (const [i, row] of rows.entries()) {
@@ -88,7 +104,7 @@ function optionsFor(input) {
     Number.isInteger(ratios[p]) && ratios[p] >= 0 && ratios[p] <= 100) &&
     partitions.reduce((total, p) => total + ratios[p], 0) === 100, 'Split ratios must sum to 100');
   check(assignments && typeof assignments === 'object' && !Array.isArray(assignments) &&
-    Object.keys(assignments).length <= 1000 &&
+    Object.keys(assignments).length <= 5000 &&
     Object.entries(assignments).every(([id, part]) => /^[a-f0-9]{64}$/.test(id) &&
       partitions.includes(part) && ratios[part] > 0) &&
     (mode !== 'automatic' || !Object.keys(assignments).length), 'Invalid partition reservations');
@@ -128,7 +144,9 @@ export function splitService(library) {
       }
       candidates.push({ item, row });
     }
-    check(candidates.length > 0 && candidates.length <= 1000, 'Split preparation requires 1 to 1000 eligible files');
+    const maximum = candidates.every(({ row }) => row.type === 'image') ? 5000 : 1000;
+    check(candidates.length > 0 && candidates.length <= maximum,
+      'Split preparation requires 1 to ' + maximum + ' eligible files for these data types');
     return { candidates, excluded };
   }
   async function get(folder) {
@@ -215,7 +233,7 @@ export function splitService(library) {
     }
     return { schemaVersion: 1, id: plan.id, version: plan.version, partition, seed: plan.seed, records };
   }
-  async function trainingSelection(folder) {
+  async function trainingSelection(folder, adapter = { formats: ['png'], maxBytes: 2 * 1024 ** 2 }) {
     folder = await library.canonical(folder);
     const plan = (await library.state()).splits[slot(folder)];
     check(plan?.lockedAt, 'Lock the dataset split before selecting training data');
@@ -225,7 +243,7 @@ export function splitService(library) {
     for (const row of plan.rows) {
       if (row.partition !== 'train' && row.partition !== 'validation') continue;
       const category = row.annotation?.status === 'verified' && row.annotation.fields.class;
-      if (row.type !== 'image' || row.format !== 'png' || row.bytes > 2 * 1024 ** 2 || !category) {
+      if (row.type !== 'image' || !adapter.formats.includes(row.format) || row.bytes > adapter.maxBytes || !category) {
         excluded++;
         continue;
       }
@@ -239,13 +257,22 @@ export function splitService(library) {
     return {
       folder, splitId: plan.id, datasetVersion: plan.version, excluded,
       classes: [...classes.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
-      async *samples(names, signal) {
+      async *samples(names, signal, onlyPartition) {
         const selected = new Set(names);
+        const origins = new Map();
+        let currentState, heldOut;
         for (const { row, category } of eligible) {
           if (signal?.aborted) return;
-          if (!selected.has(category)) continue;
-          check(!isSealedDigest(await library.state(), row.sha256), 'Final test bytes are not available to training');
-          const file = await library.verifySnapshot(row);
+          if (!selected.has(category) || (onlyPartition && row.partition !== onlyPartition)) continue;
+          const current = await library.state();
+          if (currentState !== current) {
+            if (currentState) origins.clear();
+            currentState = current;
+            heldOut = new Set(Object.values(current.splits).filter((candidate) => candidate.lockedAt)
+              .flatMap((candidate) => candidate.rows.filter((item) => item.partition === 'test').map((item) => item.sha256)));
+          }
+          check(!heldOut.has(row.sha256), 'Final test bytes are not available to training');
+          const file = await library.verifySnapshot(row, origins);
           yield { file, id: row.id, category, partition: row.partition };
         }
       },

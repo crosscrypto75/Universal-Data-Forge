@@ -205,9 +205,18 @@ export function datasetLibrary(dir, catalog) {
     await authorize?.(item.record.download.sha256);
     return { ...(await file(item)), title: describe(item).title ?? (item.record.download.path ? basename(item.record.download.path) : item.id) };
   }
-  async function verifySnapshot(row) {
-    const item = (await raw(row.origin)).map((record) => indexed(row.origin, record))
-      .find((entry) => entry?.id === row.id);
+  async function verifySnapshot(row, origins) {
+    let item;
+    if (origins) {
+      if (!origins.has(row.origin)) {
+        const entries = (await raw(row.origin)).map((record) => indexed(row.origin, record));
+        origins.set(row.origin, new Map(entries.filter(Boolean).map((entry) => [entry.id, entry])));
+      }
+      item = origins.get(row.origin).get(row.id);
+    } else {
+      item = (await raw(row.origin)).map((record) => indexed(row.origin, record))
+        .find((entry) => entry?.id === row.id);
+    }
     check(item && item.record.download?.sha256 === row.sha256, 'Prepared acquisition is missing or changed');
     const current = describe(item);
     check(current.status === 'available' && current.rights === row.rights && current.license === row.license,

@@ -30,8 +30,8 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
   for (const row of modelOptions)
     model.add(new Option([row.folder, row.classes.join(', '), row.sha256.slice(0, 12)].join(' · '), row.id));
   if (!modelOptions.length)
-    status.textContent = t('Aucun modèle CPU compatible. Terminez un entraînement local.',
-      'No compatible CPU model. Complete a local training run.');
+    status.textContent = t('Aucun modèle local compatible avec l’évaluation à l’aveugle.',
+      'No local model is compatible with blind evaluation.');
 
   let current = [];
   let busy = false;

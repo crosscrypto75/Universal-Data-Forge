@@ -39,6 +39,12 @@ export async function fingerprint(row, file) {
   }
 }
 
+// Six differing bits leave at least one of seven disjoint bands unchanged.
+export function pngBands(bits) {
+  return Array.from({ length: 7 }, (_, i) => i + ':' + bits.slice(
+    Math.floor(i * bits.length / 7), Math.floor((i + 1) * bits.length / 7)).map(Number).join(''));
+}
+
 export function similar(a, b) {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'text') {

@@ -3,6 +3,7 @@ import { lstat, mkdir, readFile, readdir, rename, unlink, writeFile } from 'node
 import { join } from 'node:path';
 import { freemem } from 'node:os';
 import { check } from './dataset-library.mjs';
+import { visionWeights } from './vision-weights.mjs';
 import { engineRegistry } from './training-engines.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -22,7 +23,7 @@ async function trustedRead(path, maxBytes) {
   return readFile(path);
 }
 async function publish(path, value) {
-  const bytes = JSON.stringify(value) + '\n';
+  const bytes = Buffer.isBuffer(value) ? value : JSON.stringify(value) + '\n';
   const temporary = path + '.' + randomUUID() + '.tmp';
   try {
     await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
@@ -55,7 +56,7 @@ function checkedClasses(source, selected, adapter, config) {
   'Choose between 2 and ' + adapter.maxClasses + ' distinct classes');
   const chosen = source.classes.filter(({ name }) => selected.includes(name));
   check(chosen.length === selected.length && chosen.every((item) => item.train && item.validation),
-    'Each chosen class needs a verified PNG in training and validation');
+    'Each chosen class needs a verified compatible image in training and validation');
   const counts = {
     train: chosen.reduce((n, item) => n + item.train, 0),
     validation: chosen.reduce((n, item) => n + item.validation, 0),
@@ -66,9 +67,10 @@ function checkedClasses(source, selected, adapter, config) {
   return { classes: chosen.map(({ name }) => name), counts, total };
 }
 
-export function trainingService(dataDir, splits) {
+export function trainingService(dataDir, splits, fetchImpl) {
   const root = join(dataDir, '.ufd-training');
   const engines = engineRegistry();
+  const weights = visionWeights(dataDir, fetchImpl);
   let active;
   let dispatches = 0;
   let closed = false;
@@ -118,12 +120,14 @@ export function trainingService(dataDir, splits) {
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
-  async function summary(folder) {
-    const { samples, ...data } = await splits.trainingSelection(folder);
+  async function summary(folder, engine = 'ufd-cpu-png') {
+    const adapter = engines.adapter(engine);
+    check(adapter, 'Choose a supported training engine');
+    const { samples, ...data } = await splits.trainingSelection(folder, adapter);
     return data;
   }
 
-  async function runEngine(ticket, adapter, source, expectedFiles, checkpoint) {
+  async function runEngine(ticket, adapter, source, expectedFiles, checkpoint, pretrained) {
     const { run, controller } = ticket;
     const path = runPath(run.id);
     try {
@@ -131,7 +135,8 @@ export function trainingService(dataDir, splits) {
       log(run, checkpoint ? 'resumed' : 'started', { epoch: run.completedEpoch });
       await save(run);
       const result = await adapter.run({
-        classes: run.classes, config: run.config, checkpoint,
+        classes: run.classes, config: run.config, checkpoint, weights: pretrained,
+        device: run.device, counts: run.counts,
         samples: source.samples(run.classes, controller.signal),
         expectedFiles, signal: controller.signal,
         onProgress: ({ type, ...progress }) => { run.progress = progress; },
@@ -140,7 +145,9 @@ export function trainingService(dataDir, splits) {
           const state = {
             schemaVersion: 1, engine: run.engine, engineVersion: run.engineVersion,
             datasetVersion: run.datasetVersion, splitId: run.splitId,
-            classes: run.classes, feature: 'rgb-12x12-nearest', config: run.config, epoch, weights,
+            classes: run.classes, feature: adapter.needsWeights ? 'resnet18-rgb160-imagenet' : 'rgb-12x12-nearest',
+            ...(adapter.needsWeights ? { pretrained: run.pretrained, runtime: run.runtime, device: run.device } : {}),
+            config: run.config, epoch, weights,
           };
           const integrity = await publish(join(path, file), state);
           run.checkpoint = { epoch, ...integrity };
@@ -159,7 +166,9 @@ export function trainingService(dataDir, splits) {
         check(hash(weights) === run.checkpoint.sha256, 'Checkpoint failed integrity verification');
         const parsed = JSON.parse(weights);
         const { config, ...model } = parsed;
-        run.artifact = await publish(join(path, 'model.json'), model);
+        const artifact = adapter.artifact ? adapter.artifact(parsed) : { name: 'model.json', data: model };
+        const integrity = await publish(join(path, artifact.name), artifact.data);
+        run.artifact = adapter.artifact ? { ...integrity, name: artifact.name } : integrity;
         run.status = 'complete';
         log(run, 'complete');
       }
@@ -183,10 +192,17 @@ export function trainingService(dataDir, splits) {
     dispatches++;
     try {
       const adapter = engines.adapter(previous?.engine ?? input.engine);
-      check(adapter && (previous?.device ?? input.device) === 'cpu', 'Choose an approved CPU training adapter');
+      const device = previous?.device ?? input.device;
+      check(adapter, 'Choose an approved training adapter');
+      const status = adapter.needsWeights ? (await engines.status()).engines.find((item) => item.id === adapter.id) : null;
+      check(adapter.needsWeights ? status?.runnable && status.devices.includes(device) : device === 'cpu',
+        'Choose a detected compatible training device');
+      const runtime = adapter.needsWeights ? status.runtime : null;
+      const pretrained = adapter.needsWeights ? await weights.verified(previous?.pretrained?.id ?? input.weightsId) : null;
       check(freemem() >= adapter.minFreeMemory, 'Insufficient available system memory for training');
       const config = previous?.config ?? settings(input.config);
-      const source = await splits.trainingSelection(previous?.folder ?? input.folder);
+      check(!adapter.maxBatch || config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
+      const source = await splits.trainingSelection(previous?.folder ?? input.folder, adapter);
       check(source.splitId === (previous?.splitId ?? input.splitId), 'Confirm the currently locked dataset split');
       const chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
       let checkpoint;
@@ -199,6 +215,9 @@ export function trainingService(dataDir, splits) {
           'checkpoint-' + previous.completedEpoch + '.json'), 1024 ** 2);
         check(hash(bytes) === previous.checkpoint.sha256, 'Checkpoint failed integrity verification');
         checkpoint = JSON.parse(bytes);
+        if (pretrained) check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 &&
+          checkpoint.device === device && JSON.stringify(checkpoint.runtime) === JSON.stringify(runtime),
+          'PyTorch runtime, device or pretrained weights changed since the checkpoint');
         check(checkpoint.epoch === previous.completedEpoch && checkpoint.engine === adapter.id &&
           checkpoint.splitId === source.splitId && JSON.stringify(checkpoint.classes) === JSON.stringify(chosen.classes) &&
           checkpoint.weights.length === chosen.classes.length * (adapter.features + 1) &&
@@ -210,7 +229,8 @@ export function trainingService(dataDir, splits) {
       const now = new Date().toISOString();
       const run = previous ?? {
         schemaVersion: 1, id: randomUUID(), createdAt: now, engine: adapter.id, engineVersion: adapter.version,
-        task: adapter.task, device: 'cpu', folder: source.folder, splitId: source.splitId,
+        task: adapter.task, device, folder: source.folder, splitId: source.splitId,
+        ...(pretrained ? { pretrained: pretrained.item, runtime } : {}),
         datasetVersion: source.datasetVersion, classes: chosen.classes, counts: chosen.counts,
         ignoredOutsideAdapter: source.excluded, config,
         completedEpoch: 0, metrics: [], logs: [],
@@ -219,7 +239,7 @@ export function trainingService(dataDir, splits) {
       Object.assign(run, { status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
       await save(run);
-      void runEngine(ticket, adapter, source, chosen.total, checkpoint).catch((error) => {
+      void runEngine(ticket, adapter, source, chosen.total, checkpoint, pretrained).catch((error) => {
         // Keeping in-memory failure evidence does not claim the run was persisted.
         run.status = 'failed';
         run.error = 'Could not persist training state: ' + error.message;
@@ -250,7 +270,7 @@ export function trainingService(dataDir, splits) {
     let expected;
     if (type === 'model') {
       check(run.status === 'complete' && run.artifact, 'No trained model artifact');
-      file = 'model.json';
+      file = run.artifact.name === 'model.safetensors' ? 'model.safetensors' : 'model.json';
       expected = run.artifact.sha256;
     } else {
       check(type === 'checkpoint' && Number.isInteger(epoch) && epoch > 0 && epoch <= run.completedEpoch,
@@ -264,10 +284,51 @@ export function trainingService(dataDir, splits) {
     return { name: file, bytes };
   }
 
+  async function revalidate(id) {
+    check(!closed && !active, 'Another local training run is active');
+    const ticket = { controller: new AbortController(), run: {} };
+    const run = await get(id);
+    check(!closed && !active, 'Another local training run is active');
+    const adapter = engines.adapter(run.engine);
+    check(run.status === 'complete' && adapter?.needsWeights && run.checkpoint, 'Choose a completed PyTorch run');
+    active = ticket;
+    try {
+      const engine = (await engines.status()).engines.find((entry) => entry.id === adapter.id);
+      check(engine?.runnable && engine.devices.includes(run.device) &&
+        JSON.stringify(engine.runtime) === JSON.stringify(run.runtime), 'The recorded PyTorch runtime or device is unavailable');
+      const pretrained = await weights.verified(run.pretrained.id);
+      const path = await storage(id);
+      const bytes = await trustedRead(join(path, 'checkpoint-' + run.completedEpoch + '.json'), 1024 ** 2);
+      check(hash(bytes) === run.checkpoint.sha256, 'Checkpoint failed integrity verification');
+      const checkpoint = JSON.parse(bytes);
+      check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 && checkpoint.splitId === run.splitId,
+        'The checkpoint is incompatible with the recorded pretrained weights');
+      const exported = await artifact(id, 'model');
+      check(hash(adapter.artifact(checkpoint).data) === hash(exported.bytes),
+        'The model artifact does not match the trained checkpoint');
+      const source = await splits.trainingSelection(run.folder, adapter);
+      check(source.splitId === run.splitId && source.datasetVersion === run.datasetVersion,
+        'The recorded validation partition is unavailable');
+      const result = await adapter.run({
+        checkpoint, weights: pretrained, classes: run.classes, config: run.config, device: run.device,
+        counts: { train: 0, validation: run.counts.validation }, validationOnly: true,
+        samples: source.samples(run.classes, ticket.controller.signal, 'validation'),
+        signal: ticket.controller.signal,
+      });
+      check(!result.cancelled && result.validation, 'Validation replay was interrupted');
+      run.validationReplay = { date: new Date().toISOString(), metrics: result.validation, artifact: run.artifact.sha256 };
+      log(run, 'validationReplay');
+      await save(run);
+      return run.validationReplay;
+    } finally {
+      if (active === ticket) active = undefined;
+    }
+  }
+
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
-    engines: engines.status, summary, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact,
+    engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, list, get, start: (input) => launch(input),
+    resume: (id) => launch({}, id), cancel, artifact, revalidate,
     shutdown() { closed = true; active?.controller.abort(); },
   };
 }

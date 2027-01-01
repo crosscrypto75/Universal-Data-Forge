@@ -58,12 +58,12 @@ function json(res, status, value) {
   });
   res.end(JSON.stringify(value));
 }
-async function body(req) {
+async function body(req, maximum = 100_000) {
   req.setEncoding('utf8');
   let text = '';
   for await (const chunk of req) {
     text += chunk;
-    if (text.length > 100_000) throw new RangeError('request body too large');
+    if (text.length > maximum) throw new RangeError('request body too large');
   }
   const value = text ? JSON.parse(text) : {};
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -94,7 +94,7 @@ export function createUfdServer({
     library = datasetLibrary(dataDir, catalog),
     annotations = annotationService(library),
     splits = splitService(library),
-    training = trainingService(dataDir, splits),
+    training = trainingService(dataDir, splits, fetchImpl),
     evaluation = blindEvaluation(dataDir, library, training),
     benchmarks = benchmarkService(dataDir, evaluation),
     jobs = new Map(),
@@ -158,7 +158,7 @@ export function createUfdServer({
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
       }
       if (url.pathname === '/api/benchmarks/registry' && req.method === 'GET')
-        return json(res, 200, benchmarks.registry());
+        return json(res, 200, await benchmarks.registry());
       if (url.pathname === '/api/benchmarks/runs') {
         if (req.method === 'GET') return json(res, 200, await benchmarks.list());
         if (req.method === 'POST') return json(res, 202, await benchmarks.start(await body(req)));
@@ -187,16 +187,21 @@ export function createUfdServer({
       if (url.pathname === '/api/training/engines' && req.method === 'GET')
         return json(res, 200, await training.engines(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/selection' && req.method === 'GET')
-        return json(res, 200, await training.summary(url.searchParams.get('folder')));
+        return json(res, 200, await training.summary(url.searchParams.get('folder'), url.searchParams.get('engine') ?? undefined));
+      if (url.pathname === '/api/training/weights' && req.method === 'GET')
+        return json(res, 200, await training.weights());
+      if (url.pathname === '/api/training/weights' && req.method === 'POST')
+        return json(res, 201, await training.downloadWeights(await body(req)));
       if (url.pathname === '/api/training/runs') {
         if (req.method === 'GET') return json(res, 200, await training.list());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
-      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact))?$').exec(url.pathname);
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
         if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
         if (req.method === 'POST' && action === 'cancel') return json(res, 202, await training.cancel(id));
+        if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
         if (req.method === 'GET' && action === 'artifact') {
           const artifact = await training.artifact(id, url.searchParams.get('type'), Number(url.searchParams.get('epoch')));
@@ -211,7 +216,7 @@ export function createUfdServer({
       }
       if (url.pathname === '/api/datasets/split') {
         if (req.method === 'GET') return json(res, 200, await splits.get(url.searchParams.get('folder')));
-        if (req.method === 'POST') return json(res, 200, await splits.prepare(await body(req)));
+        if (req.method === 'POST') return json(res, 200, await splits.prepare(await body(req, 600_000)));
       }
       if (url.pathname === '/api/datasets/split/lock' && req.method === 'POST')
         return json(res, 200, await splits.lock(await body(req)));

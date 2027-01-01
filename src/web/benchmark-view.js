@@ -15,6 +15,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
     code: t('Code', 'Code'), 'text-reasoning': t('Texte et raisonnement', 'Text and reasoning'),
     audio: 'Audio', 'structured-data': t('Données structurées', 'Structured data'), other: t('Autres domaines', 'Other domains'),
   };
+  const protocolName = (item) => domains[item.domain] +
+    (item.id === 'image-classification-resnet18/v1' ? ' · ResNet-18' : '') + ' v' + item.version;
   const judges = {
     deterministic: t('Déterministe', 'Deterministic'), human: t('Humain', 'Human'), model: t('Modèle évaluateur', 'Model judge'),
   };
@@ -22,7 +24,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   const detail = el('details');
   detail.append(el('summary', t('Registre des protocoles et juges', 'Protocol and judge registry')));
   for (const item of registry.protocols)
-    detail.append(el('p', [domains[item.domain], 'v' + item.version,
+    detail.append(el('p', [protocolName(item),
       judges[item.judge], item.available ? t('Disponible', 'Available') : unavailable].join(' · ')));
   detail.append(el('p', registry.judges.map((judge) => judges[judge.id] + ' · ' +
     (judge.available ? t('Disponible', 'Available') : unavailable)).join(' / ')));
@@ -38,7 +40,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   };
   field(t('Protocole', 'Protocol'), protocol);
   for (const spec of registry.protocols) {
-    const option = new Option(domains[spec.domain] + ' v' + spec.version, spec.id);
+    const option = new Option(protocolName(spec), spec.id);
     option.disabled = !spec.available;
     protocol.add(option);
   }
@@ -77,7 +79,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   folder.onchange = () => {
     picked = [];
     modelChoices.replaceChildren(el('legend', t('Modèles CPU, 2 à 8', 'CPU models, 2 to 8')));
-    for (const model of models.filter((row) => ':' + row.folder === folder.value)) {
+    const engine = protocol.value === 'image-classification-resnet18/v1' ? 'pytorch-resnet18' : 'ufd-cpu-png';
+    for (const model of models.filter((row) => ':' + row.folder === folder.value && row.engine === engine)) {
       const label = el('label', selectedModelName(model) + ' ');
       const box = el('input');
       box.type = 'checkbox';
@@ -90,6 +93,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
       'Choose a dataset with trained models.')));
     selectionChanged();
   };
+  protocol.onchange = folder.onchange;
   acknowledgement.onchange = selectionChanged;
 
   const compareButton = button(controls, t('Comparer les résultats', 'Compare results'), async () => {
