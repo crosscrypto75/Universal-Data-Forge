@@ -66,11 +66,21 @@ this side: `estimateFromResourcePlan` takes UFD-009's `deviceEstimate` (signatur
 test call was adapted, its assertions unchanged). Contract changes are in
 `experiment-planner-integration.md`. Tests with `UFD_SIBLINGS`: 161 passed, 0 failed, 3 skipped.
 
-Open after the second and last allowed cycle:
+Third cycle (authorised exceptionally): commit `23c5028`. A planner transition no longer erases a
+provider observation; `resumePlan` adds `declared`, `observed`, `reconciliation`, `mayLaunch`. One
+assertion added in the second cycle, which expected the erasure, was replaced. Tests after it: 162
+passed, 0 failed, 3 skipped.
 
-- **Introduced by `166167c`:** moving an experiment to `ready` erases the provider's confirmation,
-  including `running`; `resumePlan` then proposes a new start, so a job that may still run could be
-  launched twice (finished work could also be redone). Do not rely on `resumePlan` after `ready`.
-- `evaluateStopping` accepts results of any validation split (older behaviour; effect not run).
-- UFD-011 accepts only one validation split, while this planner still builds plans with several.
+Open, found by the third cycle's counter-review; no fourth cycle:
+
+- **Low-medium, introduced by `23c5028`:** a confirmation stored before it has no `attempt`, reads as
+  attempt 0 and no longer counts (`unconfirmed`, freeze refused). Calling `confirm` again repairs it.
+- **Low, introduced:** declared `cancelled` with observed `running` says `reconciliation: not-required`
+  (`mayLaunch` stays false).
+- **Low:** `action` can still read `pending` or `restart-candidate` for an attempt that ran and was never
+  seen to end. **A host must obey `mayLaunch`, not `action`.**
+- Not run: a late report without `attempt` is assigned to the latest attempt and could make
+  `mayLaunch` true; another provider can overwrite a `running` observation.
+- `evaluateStopping` accepts results of any validation split (older; effect not run).
+- UFD-011 accepts only one validation split; this planner still builds plans with several.
 - Both safety margins compound on RAM and VRAM.
