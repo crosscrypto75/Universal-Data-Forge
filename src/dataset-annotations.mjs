@@ -37,7 +37,7 @@ export function annotationService(library) {
       const normalizedLabels = [...new Set(labels.map((value) => string(value, 120)).filter(Boolean))];
       if (status === 'verified')
         check(Object.values(clean).some(Boolean) || normalizedLabels.length > 0, 'Verify a non-empty annotation');
-      const history = state.annotations[id] ??= [];
+      const history = state.annotations[id] ??= [...library.revisions(state, item)];
       check(history.length === version, 'Annotation changed. Reload before editing');
       const entry = {
         version: version + 1, type, fields: clean, labels: normalizedLabels,
@@ -54,7 +54,7 @@ export function annotationService(library) {
     check(item, 'Unknown dataset file');
     const type = library.describe(item).type;
     return { fields: Object.hasOwn(annotationFields, type) ? annotationFields[type] : [],
-      revisions: state.annotations[id] ?? [] };
+      revisions: library.revisions(state, item) };
   }
   return { annotate, history };
 }

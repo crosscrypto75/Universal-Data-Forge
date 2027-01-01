@@ -136,7 +136,7 @@ export function splitService(library) {
     let excluded = 0;
     for (const item of await library.members(state, folder)) {
       const row = library.describe(item);
-      row.annotation = state.annotations[item.id]?.at(-1) ?? null;
+      row.annotation = library.revisions(state, item).at(-1) ?? null;
       if (row.status !== 'available' || row.rights === 'pending' ||
           row.annotation?.status === 'rejected' || row.type === 'model') {
         excluded++;

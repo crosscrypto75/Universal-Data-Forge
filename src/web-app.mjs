@@ -6,7 +6,10 @@ import { trainingService } from './training-service.mjs';
 import { splitService } from './dataset-splits.mjs';
 import { annotationService } from './dataset-annotations.mjs';
 import { datasetLibrary } from './dataset-library.mjs';
-import { createReadStream } from 'node:fs';
+import { createImporter } from './dataset-import/importer.mjs';
+import { datasetQuality } from './dataset-quality.mjs';
+import { zipLimits } from './dataset-import/zip.mjs';
+import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { localConnector } from './connectors/local.mjs';
 import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
@@ -16,7 +19,7 @@ import { maxCodeBytes } from './connectors/github.mjs';
 import { registryFor } from './connectors/registry.mjs';
 import { datasetRoot, workspace, manifest, InputError } from './workspace.mjs';
 import { createServer } from 'node:http';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, unlink, writeFile, rm } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -111,10 +114,44 @@ export function createUfdServer({
   function commitImport(save) {
     const pending = jobQueue.then(async () => {
       if (!(await catalog.enabled('Local'))) throw new InputError('Local source disabled');
-      return save();
+      return library.exclusive(save);
     });
     jobQueue = pending.catch(() => {});
     return pending;
+  }
+  const bulk = createImporter({ dataDir, library, commit: commitImport });
+  const quality = datasetQuality(library, { dataDir });
+  async function importZip(req, res, params) {
+    await bulk.prepare();
+    const size = Number(req.headers['content-length']);
+    if (!Number.isSafeInteger(size) || size < 22 || size > zipLimits.maxArchiveBytes)
+      throw new InputError('Invalid archive size');
+    if (req.headers['x-ufd-rights'] !== 'private-use') throw new InputError('Confirm permission for private use');
+    await mkdir(dataDir, { recursive: true });
+    const temporary = join(dataDir, '.ufd-import-' + randomUUID());
+    await mkdir(temporary, { mode: 0o700 });
+    const archive = join(temporary, 'upload.zip');
+    const stop = new AbortController();
+    const abort = () => { if (!res.writableEnded) stop.abort(); };
+    res.once('close', abort);
+    try {
+      let received = 0;
+      await streamPipeline(req, async function* (chunks) {
+        for await (const chunk of chunks) {
+          received += chunk.length;
+          if (received > size) throw new InputError('Unexpected archive size');
+          yield chunk;
+        }
+      }, createWriteStream(archive, { flags: 'wx', mode: 0o600 }), { signal: stop.signal });
+      if (received !== size) throw new InputError('Incomplete archive');
+      const report = await bulk.importArchive({ archive, folder: params.get('folder'),
+        manifest: params.get('manifest') || undefined, rights: 'private-use',
+        mode: params.get('mode') ?? 'strict', signal: stop.signal });
+      if (!res.destroyed) return json(res, 200, report);
+    } finally {
+      res.removeListener('close', abort);
+      await rm(temporary, { recursive: true, force: true });
+    }
   }
   const server = createServer(async (req, res) => {
     try {
@@ -137,7 +174,13 @@ export function createUfdServer({
         if (req.method === 'POST' && url.pathname === '/api/local/import') {
           if (req.headers['content-type'] !== 'application/octet-stream')
             return json(res, 415, { error: 'Expected binary upload' });
+          await bulk.prepare();
           return json(res, 201, await local.ingest(req, url.searchParams, commitImport));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/local/import-zip') {
+          if (req.headers['content-type'] !== 'application/octet-stream')
+            return json(res, 415, { error: 'Expected binary upload' });
+          return await importZip(req, res, url.searchParams);
         }
         if (req.method === 'GET' && url.pathname === '/api/local/download') {
           return await local.download(url.searchParams, res, outsideHoldout);
@@ -260,6 +303,8 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200,
           await annotations.history(url.searchParams.get('folder'), url.searchParams.get('id')));
       }
+      if (url.pathname === '/api/datasets/quality' && req.method === 'GET')
+        return json(res, 200, await quality.report(url.searchParams.get('folder')));
       if (url.pathname === '/api/datasets/files' && req.method === 'GET') {
         return json(res, 200, await library.list(url.searchParams.get('folder'), Object.fromEntries(url.searchParams)));
       }

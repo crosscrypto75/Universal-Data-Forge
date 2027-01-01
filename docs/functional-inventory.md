@@ -203,3 +203,13 @@ The `text-exact-match/v1` protocol requires a compatible sandbox, small GPT-2 Lo
 | Browser, cleanup and existing protocols | Verified in Chrome headless and through HTTP | Chrome authorized the SSH transfer and completed a one-epoch run. Cleanup removed terminal remote data and retained the locally verified model and its existing CPU Blind Evaluation eligibility. The temporary SSH fixture and client keys were removed, and all three test listeners were closed. |
 
 The first SSH adapter is bounded to a single CPU host, the UFD PNG classifier, and its declared file, byte and time budgets. The real test used a temporary SSH process on the same physical machine and a separate WSL execution environment. Multi-node and multi-GPU execution, external providers and automatic recovery after a remote OS reboot remain unavailable. See the [provider and distributed contracts](compute-providers.md).
+
+## Dataset batch import and quality (UH-UFD-005)
+
+| Operation | Status | Verification |
+|---|---|---|
+| Private ZIP import and embedded CSV or JSONL manifest | Functional and tested | HTTP upload, strict or partial acceptance, content digest verification, atomic manifest publication and restart recovery |
+| Dataset quality report | Functional and tested | HTTP report and fixtures for duplicates, conflicting annotations, imbalanced classes, missing metadata and corrupt contents |
+| Local manifest with adjacent files | Functional through the import service | Browser accepts ZIP uploads with an optional embedded manifest |
+
+Declared provenance and licenses remain unverified. Existing annotations and shared byte objects survive repeated imports. Quality reports exclude sealed final test contents by digest.

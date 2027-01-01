@@ -5,6 +5,7 @@ import { join, extname } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { types } from '../collection/types.mjs';
 import { datasetRoot, manifest, InputError } from '../workspace.mjs';
+import { isSealedDigest } from '../blind-vault.mjs';
 
 const check = (condition, message) => {
   if (!condition) throw new InputError(message);
@@ -87,7 +88,8 @@ export function localConnector(dir) {
       } catch {
         throw new InputError('File does not match the selected format');
       }
-      return await commit(async () => {
+      return await commit(async (state) => {
+        check(!state || !isSealedDigest(state, sha), 'Locked final test files are reserved for blind evaluation');
         const root = await datasetRoot(dir, folder);
         await mkdir(root, { recursive: true });
         const current = (await manifest(dir, folder)) ?? {

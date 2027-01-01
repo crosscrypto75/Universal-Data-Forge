@@ -54,26 +54,26 @@ function tally(items, field) {
 
 export function datasetLibrary(dir, catalog) {
   const statePath = join(dir, '.ufd-datasets.json');
-  let current;
   let queue = Promise.resolve();
   async function load() {
-    if (!current) {
-      try {
-        const info = await lstat(statePath);
-        check(info.isFile() && !info.isSymbolicLink(), 'Invalid dataset library');
-        const parsed = JSON.parse(await readFile(statePath, 'utf8'));
-        // Early annotation libraries predate the split planner.
-        current = { ...parsed, splits: parsed.splits ?? {} };
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        current = { schemaVersion: 1, memberships: {}, annotations: {}, splits: {} };
-      }
+    try {
+      const info = await lstat(statePath);
+      check(info.isFile() && !info.isSymbolicLink(), 'Invalid dataset library');
+      const parsed = JSON.parse(await readFile(statePath, 'utf8'));
+      return { ...parsed, splits: parsed.splits ?? {} };
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return { schemaVersion: 1, memberships: {}, annotations: {}, splits: {} };
     }
-    return current;
+  }
+  function exclusive(operation) {
+    const task = queue.then(async () => operation(await load()));
+    queue = task.catch(() => {});
+    return task;
   }
   function update(change) {
-    const task = queue.then(async () => {
-      const next = structuredClone(await load());
+    return exclusive(async (state) => {
+      const next = structuredClone(state);
       const result = await change(next);
       await mkdir(dir, { recursive: true });
       const staged = join(dir, '.ufd-datasets-' + randomUUID() + '.tmp');
@@ -83,11 +83,8 @@ export function datasetLibrary(dir, catalog) {
       } finally {
         await unlink(staged).catch(() => {});
       }
-      current = next;
       return result;
     });
-    queue = task.catch(() => {});
-    return task;
   }
   async function state() {
     await queue;
@@ -145,7 +142,7 @@ export function datasetLibrary(dir, catalog) {
     folder = await canonical(folder);
     const store = await state();
     const all = (await members(store, folder)).map((item) => ({
-      ...describe(item), annotation: store.annotations[item.id]?.at(-1) ?? null,
+      ...describe(item), annotation: revisions(store, item).at(-1) ?? null,
     }));
     const fields = ['type', 'format', 'license', 'source', 'status'];
     for (const key of fields) check(filters[key] == null ||
@@ -225,5 +222,8 @@ export function datasetLibrary(dir, catalog) {
       'Prepared acquisition rights or status changed');
     return file(item);
   }
-  return { list, move, download, canonical, members, state, update, file, describe, verifySnapshot };
+  function revisions(state, item) {
+    return state.annotations[item.id] ?? (item.record.importAnnotation ? [item.record.importAnnotation] : []);
+  }
+  return { list, move, download, canonical, members, state, update, exclusive, revisions, file, describe, verifySnapshot };
 }

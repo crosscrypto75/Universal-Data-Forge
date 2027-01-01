@@ -277,6 +277,57 @@ if (query) {
         });
     }
   }
+  function datasetImport(block, dataset) {
+    const details = el('details');
+    details.append(el('summary', t('Import ZIP et contrôle qualité', 'ZIP import and quality checks')));
+    const file = el('input');
+    file.type = 'file';
+    file.accept = '.zip,application/zip';
+    file.setAttribute('aria-label', t('Archive ZIP', 'ZIP archive'));
+    const manifest = el('input');
+    manifest.placeholder = t('Manifeste CSV ou JSONL dans le ZIP (facultatif)', 'CSV or JSONL manifest inside ZIP (optional)');
+    manifest.setAttribute('aria-label', t('Manifeste interne', 'Archive manifest'));
+    const consent = el('input');
+    consent.type = 'checkbox';
+    const consentLabel = el('label', t('Je confirme le droit de conservation privée.', 'I confirm permission for private retention.'));
+    consentLabel.prepend(consent);
+    const status = el('p');
+    status.setAttribute('role', 'status');
+    const list = el('ul');
+    details.append(file, manifest, consentLabel);
+    const start = button(details, t('Importer le ZIP', 'Import ZIP'), async () => {
+      const selected = file.files[0];
+      if (!selected || !consent.checked) return;
+      start.disabled = true;
+      status.textContent = t('Vérification et import en cours', 'Verifying and importing');
+      try {
+        const query = new URLSearchParams({ folder: dataset.folder });
+        if (manifest.value.trim()) query.set('manifest', manifest.value.trim());
+        const response = await fetch('/api/local/import-zip?' + query, {
+          method: 'POST', headers: { 'content-type': 'application/octet-stream', 'x-ufd-rights': 'private-use' },
+          body: selected,
+        });
+        const result = await response.json();
+        if (!response.ok) throw Error(result.error);
+        status.textContent = result.counts.imported + t(' importés · ', ' imported · ') +
+          result.counts.existing + t(' existants · ', ' existing · ') + result.counts.rejected + t(' refusés', ' rejected');
+        list.replaceChildren(...result.items.filter((item) => item.code)
+          .map((item) => el('li', item.path + ' · ' + item.code)));
+        consent.checked = false;
+      } finally { start.disabled = !file.files.length || !consent.checked; }
+    }, true);
+    file.onchange = consent.onchange = () => { start.disabled = !file.files.length || !consent.checked; };
+    button(details, t('Analyser le dataset', 'Check dataset quality'), async () => {
+      const result = await api('datasets/quality?' + new URLSearchParams({ folder: dataset.folder }));
+      const { files, errors, warnings } = result.summary;
+      status.textContent = files + t(' fichiers examinés · ', ' files checked · ') + errors +
+        t(' erreurs · ', ' errors · ') + warnings + t(' avertissements', ' warnings');
+      list.replaceChildren(...result.findings.map((finding) =>
+        el('li', [finding.severity, finding.code, finding.itemIds.length].join(' · '))));
+    });
+    details.append(status, list);
+    block.append(details);
+  }
   function datasets() {
     for (const d of [null, ...model.datasets]) {
       const block = row(
@@ -311,6 +362,7 @@ if (query) {
         ...model.projects.map((p) => [p.id, p.name]),
       ]);
       if (!d) continue;
+      if (model.sources.some((s) => s.name === 'Local' && s.enabled)) datasetImport(block, d);
       button(
         block,
         t('Collecter ici', 'Collect here'),
