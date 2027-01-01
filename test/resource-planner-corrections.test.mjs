@@ -23,7 +23,7 @@ test('B009-X1: each device keeps its own verdict and an unknown id borrows none'
   assert.equal(deviceEstimate(result, 'accelerator-0').verdict, 'insufficient');
   assert.equal(deviceEstimate(result, 'cpu').verdict, 'compatible-by-estimate');
   assert.deepEqual(deviceEstimate(result, 'accelerator-9'), { verdict: 'unknown', device: 'accelerator-9',
-    memory: null, ramBytes: null, vramBytes: null, storageBytes: result.estimate.storage.totalBytes,
+    memory: null, ramBytes: null, vramBytes: null, storageBytes: null,
     seconds: null, cost: null });
 });
 
@@ -101,4 +101,46 @@ test('B009-04: free space above the total is unknown and reported, never a low r
   const forged = inventory([gpu(0, 1)]);
   forged.accelerators[0].availableBytes.value = 24 * GiB;
   assert.equal(plan(forged).assessments[1].availableBytes, null);
+});
+
+const light = { mode: 'inference', parameters: 100_000_000, weightPrecision: 'fp32', activationBytesPerSample: 1000 };
+
+test('review: a reservation that exceeds the host is never an unqualified success', () => {
+  const size = 2_952_606_943;
+  const tight = mergeInventory([source({ memory: { totalBytes: size, availableBytes: size },
+    storage: { availableBytes: 500 * GiB }, software: { torch: '2.0' } })]);
+  const result = plan(tight, light);
+  const cpu = result.assessments[0];
+  assert.ok(deviceEstimate(result, 'cpu').ramBytes > size);
+  assert.equal(cpu.requiredBytes.upper, deviceEstimate(result, 'cpu').ramBytes);
+  assert.notEqual(cpu.verdict, 'compatible-by-estimate');
+  assert.equal(cpu.risk, 'saturation-likely');
+  const host = mergeInventory([source({ memory: { totalBytes: 64 * GiB, availableBytes: result.estimate.host.upper + 1 },
+    storage: { availableBytes: 500 * GiB }, accelerators: [gpu(0)] })]);
+  const dedicated = plan(host, light).assessments[1];
+  assert.ok(dedicated.conditions.includes('host-memory-may-be-short'));
+  assert.notEqual(dedicated.risk, 'low-by-estimate');
+});
+
+test('review: a contradicted memory type is unknown whatever the source names', () => {
+  const devices = (memoryType) => [gpu(0, 8, { memoryType }), gpu(1, 8, { memoryType })];
+  for (const [a, b] of [['a', 'b'], ['b', 'a']]) {
+    const merged = mergeInventory([source({ accelerators: devices('dedicated') }, a),
+      source({ accelerators: devices('shared') }, b)]);
+    const result = plan(merged);
+    assert.ok(ofKind(result).every((x) => x.memory === 'unknown'));
+    assert.ok(result.multiDevice.every((s) => s.verdict === 'unknown' || s.verdict === 'not-applicable'));
+    assert.ok(result.multiDevice.every((s) => s.conditions.includes('contradictory-inventory')));
+    assert.ok(!result.multiDevice.find((s) => s.strategy === 'tensor-parallel').reasons.includes('needs-identical-devices'));
+  }
+});
+
+test('review: incomplete estimates give no storage figure; large batches answer promptly', () => {
+  const head = plan(inventory([]), { mode: 'head-training', parameters: 1000, weightPrecision: 'fp32', datasetBytes: 1000 });
+  assert.equal(deviceEstimate(head, 'cpu').storageBytes, null);
+  const prime = plan(inventory([]), { ...train, batchSize: 999_999_999_989 })
+    .recommendations.find((r) => r.action === 'gradient-accumulation');
+  assert.deepEqual(prime.changes, { batchSize: 1, gradientAccumulation: 999_999_999_989 });
+  const huge = plan(inventory([]), { ...train, batchSize: 2, gradientAccumulation: 2 ** 50 });
+  assert.ok(!huge.recommendations.some((r) => r.action === 'gradient-accumulation'));
 });

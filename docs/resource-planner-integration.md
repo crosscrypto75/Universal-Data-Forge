@@ -62,8 +62,11 @@ storageBytes, seconds: null, cost: null }`, with the safety margin applied:
 | `dedicated` | host need | device need |
 | `unknown` | max(device need, host need) | device need |
 
-An unknown device id gives `unknown` with null figures; so does an incomplete estimate for the
-memory figures, and an unknown dataset size for `storageBytes`. The UFD-010 adapter
+The verdict, headroom and risk of an assessment are computed on these same figures
+(`requiredBytes` of the CPU or a shared memory covers the host need too).
+
+An unknown device id gives `unknown` with null figures. An incomplete estimate gives null figures, and
+an unknown dataset size a null `storageBytes`. A memory type that sources contradict is `unknown`. The UFD-010 adapter
 `estimateFromResourcePlan` does not call it yet: that change belongs to UFD-010.
 
 ## Capacities
