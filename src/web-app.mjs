@@ -96,7 +96,7 @@ export function createUfdServer({
     library = datasetLibrary(dataDir, catalog),
     annotations = annotationService(library),
     splits = splitService(library),
-    training = trainingService(dataDir, splits, fetchImpl),
+    training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot),
     evaluation = blindEvaluation(dataDir, library, training),
     benchmarks = benchmarkService(dataDir, evaluation),
     ai = aiConnections(dataDir),
@@ -218,11 +218,13 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200, await training.list());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
-      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview))?$').exec(url.pathname);
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
         if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
         if (req.method === 'POST' && action === 'cancel') return json(res, 202, await training.cancel(id));
+        if (req.method === 'POST' && action === 'cleanup-remote')
+          return json(res, 200, await training.cleanupRemote(id, (await body(req)).confirmed));
         if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
         if (req.method === 'POST' && action === 'preview') return json(res, 200, await training.preview(id, await body(req, 8192)));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));

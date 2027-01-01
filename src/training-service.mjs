@@ -8,6 +8,8 @@ import { visionWeights } from './vision-weights.mjs';
 import { visionFeature } from './torch-vision.mjs';
 import { engineRegistry } from './training-engines.mjs';
 import { computeRegistry, wallBudgetExceeded } from './compute-providers.mjs';
+import { sshCompute, sshProviderId, UnknownRemoteState } from './ssh-compute.mjs';
+import { sshLimits } from './ssh-compute-agent.mjs';
 import { protocol as cpuBlindProtocol } from './blind-inference.mjs';
 import { visionProtocol, visionAbstentionProtocol } from './vision-blind.mjs';
 import { languageModels } from './language-models.mjs';
@@ -101,10 +103,11 @@ function checkedClasses(source, selected, adapter, config) {
   return { classes: chosen.map(({ name }) => name), counts, total };
 }
 
-export function trainingService(dataDir, splits, fetchImpl) {
+export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot) {
   const root = join(dataDir, '.ufd-training');
   const engines = engineRegistry();
   const compute = computeRegistry();
+  const ssh = sshCompute();
   const weights = visionWeights(dataDir, fetchImpl);
   const textBases = languageModels(dataDir);
   let active;
@@ -164,8 +167,8 @@ export function trainingService(dataDir, splits, fetchImpl) {
   }
 
   async function computeProviders(refresh = false) {
-    const { engines: detected } = await engines.status(refresh);
-    return { schemaVersion: 1, providers: compute.providers().map((provider) => ({
+    const [{ engines: detected }, remote] = await Promise.all([engines.status(), ssh.provider(refresh)]);
+    return { schemaVersion: 2, providers: compute.providers().map((provider) => provider.id === sshProviderId ? remote : ({
       ...provider, resources: provider.resources.map((resource) => ({
         ...resource,
         engines: detected.filter((item) => item.runnable && item.devices.includes(resource.device)).map((item) => {
@@ -182,7 +185,9 @@ export function trainingService(dataDir, splits, fetchImpl) {
     })) };
   }
 
-  function allocationFor(request, device, stored) {
+  async function allocationFor(request, device, stored) {
+    const candidate = stored ?? request;
+    if (candidate?.providerId === sshProviderId) return ssh.select(candidate, device, stored);
     if (!stored) return compute.select(request, device);
     const { providerVersion, ...selection } = stored;
     const allocation = compute.select(selection, device);
@@ -238,7 +243,8 @@ export function trainingService(dataDir, splits, fetchImpl) {
   async function estimate(input) {
     const adapter = engines.adapter(input.engine);
     check(adapter?.needsWeights, 'Resource estimation is available for the PyTorch vision adapter');
-    const allocation = allocationFor(input.compute, input.device);
+    const allocation = await allocationFor(input.compute, input.device);
+    check(allocation.providerId === 'local', 'This adapter estimates local execution only');
     const status = (await engines.status()).engines.find((entry) => entry.id === adapter.id);
     check(status?.runnable && status.devices.includes(input.device), 'Choose a detected device');
     const config = settings(input.config, true);
@@ -258,7 +264,8 @@ export function trainingService(dataDir, splits, fetchImpl) {
       run.status = 'running';
       log(run, checkpoint ? 'resumed' : 'started', { epoch: run.completedEpoch });
       await save(run);
-      const result = await compute.run(run.compute, controller, (signal) => adapter.run({
+      const work = (signal) => ({
+        run,
         classes: run.classes, config: run.config, checkpoint, weights: pretrained, base,
         device: run.device, counts: run.counts, runDir: path,
         samples: source.samples(run.classes, signal),
@@ -281,9 +288,17 @@ export function trainingService(dataDir, splits, fetchImpl) {
           log(run, 'epoch', { epoch });
           await save(run);
         },
-      }));
+      });
+      const result = run.remote
+        ? await ssh.run({ ...work(controller.signal), shuttingDown: () => closed, beforeLaunch: async () => {
+          run.remote.dispatched = true;
+          await save(run);
+        } })
+        : await compute.run(run.compute, controller, (signal) => adapter.run(work(signal)));
       ticket.finalizing = true;
-      if (result.cancelled || controller.signal.aborted) {
+      if (run.remote) run.remote.cancelPending = false;
+      if (result.cancelled || (!run.remote && controller.signal.aborted)) {
+        if (result.stopReason) outcome.stopReason = result.stopReason;
         outcome.status = 'cancelled';
         log(run, 'cancelled');
       } else {
@@ -301,8 +316,9 @@ export function trainingService(dataDir, splits, fetchImpl) {
         log(run, 'complete');
       }
     } catch (error) {
-      outcome.status = controller.signal.aborted ? 'cancelled' : 'failed';
-      if (!controller.signal.aborted) outcome.error = error.message;
+      outcome.status = error instanceof UnknownRemoteState ? 'interrupted'
+        : !run.remote && controller.signal.aborted ? 'cancelled' : 'failed';
+      if (outcome.status !== 'cancelled') outcome.error = error.message;
       log(run, outcome.status);
     } finally {
       ticket.finalizing = true;
@@ -326,7 +342,9 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const adapter = engines.adapter(previous?.engine ?? input.engine);
       const device = previous?.device ?? input.device;
       check(adapter, 'Choose an approved training adapter');
-      const allocation = allocationFor(input.compute, device, previous?.compute);
+      const allocation = await allocationFor(input.compute, device, previous?.compute);
+      const remote = allocation.providerId === sshProviderId;
+      check(!remote || adapter.id === 'ufd-cpu-png', 'Only the CPU PNG engine is approved for SSH');
       const requiresRuntime = adapter.needsWeights || adapter.language;
       const status = requiresRuntime ? (await engines.status()).engines.find((item) => item.id === adapter.id) : null;
       check(requiresRuntime ? status?.runnable && status.devices.includes(device) : device === 'cpu',
@@ -334,7 +352,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const runtime = requiresRuntime ? status.runtime : null;
       const pretrained = adapter.needsWeights ? await weights.verified(previous?.pretrained?.id ?? input.weightsId) : null;
       const base = adapter.language ? await textBases.verified(previous?.base?.id ?? input.baseId) : null;
-      check(freemem() >= adapter.minFreeMemory, 'Insufficient available system memory for training');
+      if (!remote) check(freemem() >= adapter.minFreeMemory, 'Insufficient available system memory for training');
       const config = previous?.config ?? (base ? adapter.settings(input.config, base.item) : settings(input.config, adapter.needsWeights));
       check(!adapter.maxBatch || config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
       const source = await splits.trainingSelection(previous?.folder ?? input.folder, adapter);
@@ -347,29 +365,48 @@ export function trainingService(dataDir, splits, fetchImpl) {
           'Choose a locked text dataset with 1–256 compatible files across training and validation');
         chosen = { counts, total, classes: [] };
       } else chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
+      let authorization;
+      if (remote) {
+        const { datasets } = await workspaceSnapshot();
+        const projectId = datasets.find(({ folder }) => folder === source.folder)?.project;
+        const consent = previous?.remote?.authorization ?? input.remoteAuthorization;
+        const bytes = source.diagnostics.classes.filter(({ name }) => chosen.classes.includes(name))
+          .reduce((sum, item) => sum + item.inputBytes, 0);
+        check(projectId && consent?.confirmed === true && consent.projectId === projectId &&
+          consent.providerBinding === allocation.binding &&
+          consent.datasetVersion === source.datasetVersion && Number.isSafeInteger(consent.maxBytes) &&
+          consent.maxBytes >= bytes && consent.maxBytes <= sshLimits.maxBytes && chosen.total <= sshLimits.maxFiles,
+        'Authorize this SSH provider, project, locked dataset and transfer budget');
+        authorization = { confirmed: true, projectId, datasetVersion: source.datasetVersion, providerBinding: allocation.binding,
+          maxBytes: consent.maxBytes,
+          expiresAt: previous?.remote?.authorization.expiresAt ?? Date.now() + 24 * 60 * 60 * 1000 };
+      }
+      const reattach = remote && previous?.status === 'interrupted';
       let checkpoint;
       if (previous) {
         check(adapter.resume && adapter.version === previous.engineVersion &&
           ['interrupted', 'cancelled'].includes(previous.status) &&
-          previous.checkpoint && previous.completedEpoch <= previous.config.epochs &&
+          (reattach || previous.checkpoint) && previous.completedEpoch <= previous.config.epochs &&
           previous.datasetVersion === source.datasetVersion, 'This run has no compatible checkpoint to resume');
-        const extension = base ? '.safetensors' : '.json';
-        const bytes = await trustedRead(join(await storage(resumeId),
-          'checkpoint-' + previous.completedEpoch + extension), adapter.maxArtifactBytes ?? 1024 ** 2);
-        check(hash(bytes) === previous.checkpoint.sha256, 'Checkpoint failed integrity verification');
-        if (base) {
-          check(base.item.sha256 === previous.base.sha256 && JSON.stringify(runtime) === JSON.stringify(previous.runtime),
-            'The recorded language base or runtime changed');
-          checkpoint = { epoch: previous.completedEpoch, weights: bytes.toString('base64') };
-        } else {
-          checkpoint = JSON.parse(bytes);
-          if (pretrained) check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 &&
-            checkpoint.device === device && JSON.stringify(checkpoint.runtime) === JSON.stringify(runtime),
-            'PyTorch runtime, device or pretrained weights changed since the checkpoint');
-          check(checkpoint.epoch === previous.completedEpoch && checkpoint.engine === adapter.id &&
-            checkpoint.splitId === source.splitId && JSON.stringify(checkpoint.classes) === JSON.stringify(chosen.classes) &&
-            checkpoint.weights.length === chosen.classes.length * (adapter.features + 1) &&
-            checkpoint.weights.every(Number.isFinite), 'Incompatible checkpoint');
+        if (previous.checkpoint) {
+          const extension = base ? '.safetensors' : '.json';
+          const bytes = await trustedRead(join(await storage(resumeId),
+            'checkpoint-' + previous.completedEpoch + extension), adapter.maxArtifactBytes ?? 1024 ** 2);
+          check(hash(bytes) === previous.checkpoint.sha256, 'Checkpoint failed integrity verification');
+          if (base) {
+            check(base.item.sha256 === previous.base.sha256 && JSON.stringify(runtime) === JSON.stringify(previous.runtime),
+              'The recorded language base or runtime changed');
+            checkpoint = { epoch: previous.completedEpoch, weights: bytes.toString('base64') };
+          } else {
+            checkpoint = JSON.parse(bytes);
+            if (pretrained) check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 &&
+              checkpoint.device === device && JSON.stringify(checkpoint.runtime) === JSON.stringify(runtime),
+              'PyTorch runtime, device or pretrained weights changed since the checkpoint');
+            check(checkpoint.epoch === previous.completedEpoch && checkpoint.engine === adapter.id &&
+              checkpoint.splitId === source.splitId && JSON.stringify(checkpoint.classes) === JSON.stringify(chosen.classes) &&
+              checkpoint.weights.length === chosen.classes.length * (adapter.features + 1) &&
+              checkpoint.weights.every(Number.isFinite), 'Incompatible checkpoint');
+          }
         }
       } else {
         await mkdir(root, { recursive: true });
@@ -400,6 +437,10 @@ export function trainingService(dataDir, splits, fetchImpl) {
           processRamBytes: base.item.estimates.processRamBytes, budgetSeconds: allocation.maxWallSeconds };
       }
       if (!previous) await mkdir(runPath(run.id), { mode: 0o700 });
+      if (remote && !reattach) {
+        check(authorization.expiresAt >= Date.now(), 'SSH transfer authorization expired');
+        run.remote = { attempts: [...(run.remote?.attempts ?? []), randomUUID()], authorization, dispatched: false };
+      }
       Object.assign(run, { compute: allocation, stopReason: null, status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
       await save(run);
@@ -420,12 +461,33 @@ export function trainingService(dataDir, splits, fetchImpl) {
     const { run, controller } = active;
     if (!controller.signal.aborted) {
       run.status = 'cancelling';
+      if (run.remote) run.remote.cancelPending = true;
       log(run, 'cancelRequested');
       const saved = save(run);
       controller.abort();
       await saved;
+      if (run.remote) {
+        // Deliver cancellation independently of the checkpoint retrieval loop.
+        // A failed delivery leaves the recorded intent for the monitor or reconnection.
+        void ssh.requestCancel(run).catch(() => {});
+      }
     }
     return structuredClone(run);
+  }
+
+  async function cleanupRemote(id, confirmed) {
+    const run = await get(id);
+    check(confirmed === true && run.remote && ['complete', 'cancelled', 'failed'].includes(run.status),
+      'Confirm cleanup of a terminal SSH run');
+    check(!closed && !active, 'Another training operation is active');
+    const ticket = { run, controller: new AbortController(), finalizing: true };
+    active = ticket;
+    try {
+      await ssh.cleanup(run);
+      run.remote.cleanedAt = new Date().toISOString();
+      await save(run);
+      return run;
+    } finally { if (active === ticket) active = undefined; }
   }
 
   async function artifact(id, type, epoch) {
@@ -471,7 +533,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const base = await textBases.verified(run.base.id);
       check(base.item.sha256 === run.base.sha256, 'Language base fingerprint changed');
       const { bytes } = await artifact(id, 'model');
-      const allocation = allocationFor(undefined, run.device, run.compute);
+      const allocation = await allocationFor(undefined, run.device, run.compute);
       const result = await compute.run(allocation, ticket.controller, (signal) => adapter.run({
         config: run.config, checkpoint: { epoch: run.completedEpoch, weights: bytes.toString('base64') },
         base, signal, prompt,
@@ -506,7 +568,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const source = await splits.trainingSelection(run.folder, adapter);
       check(source.splitId === run.splitId && source.datasetVersion === run.datasetVersion,
         'The recorded validation partition is unavailable');
-      const allocation = allocationFor(undefined, run.device, run.compute);
+      const allocation = await allocationFor(undefined, run.device, run.compute);
       const result = await compute.run(allocation, ticket.controller, (signal) => adapter.run({
         checkpoint, weights: pretrained, classes: run.classes, config: run.config, device: run.device,
         counts: { train: 0, validation: run.counts.validation }, validationOnly: true, runDir: path,
@@ -526,7 +588,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

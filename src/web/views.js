@@ -457,7 +457,7 @@ if (query) {
       }
     }
   }
-  const training = () => buildTrainingView({ panel, datasets: model.datasets, api, el, button, report });
+  const training = () => buildTrainingView({ panel, datasets: model.datasets, projects: model.projects, api, el, button, report });
   const ai = () => buildAiConnectionsView({ panel, api, el, button });
   const blind = () => buildBlindView({ panel, datasets: model.datasets, api, el, report });
   const comparison = () => buildBenchmarkView({ panel, api, el, button, report });

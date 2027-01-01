@@ -4,13 +4,27 @@ The compute registry describes where approved work runs. The training registry d
 
 ## Local implementation
 
-`GET /api/compute/providers` returns versioned providers and resources, observed host memory and threads, runnable engines with their limits, and protocols their artifacts may qualify for. Blind evaluation checks its own runtime, lineage and locked split independently. CPU is the only enabled resource. Local GPU, private-server and external-GPU options are unavailable. No provider credentials or remote endpoint can be configured in this version.
+`GET /api/compute/providers` returns versioned providers and resources, observed host memory and threads, runnable engines with their limits, and protocols their artifacts may qualify for. Blind evaluation checks its own runtime, lineage and locked split independently. CPU is the enabled local resource. Local GPU and external GPU options remain unavailable.
 
 The existing start and estimate endpoints accept an optional `compute` object with `providerId`, `resourceId` and `maxWallSeconds`. Older requests default to local compute on the requested device and still pass compatibility checks. The one local execution slot is shared by both training engines and validation replay. The 1–3600 second budget is a wall-clock limit per worker attempt. It starts before the worker dispatch, excludes preflight and may be followed by worker shutdown and state persistence. When the deadline expires, UFD requests cancellation, retains completed checkpoints and records the reason. Resume uses the saved provider, version, device and limit. Local dispatch has no provider invoice. Electricity and equipment cost are outside the estimate.
 
-## Remote providers (planned)
+## Private SSH server
 
-These are contracts for future adapters. The public API currently has no remote dispatch or transfer route.
+Install the UFD source on a trusted, dedicated SSH account with Node 24 and a private job root. Authorize a dedicated key with a forced command that runs the fixed agent, for example `/opt/node/bin/node /opt/ufd/src/ssh-compute-agent.mjs rpc /srv/ufd/jobs`. Set OpenSSH `DisableForwarding yes`, disable PTY and password authentication, and restrict the authorized key. Use a root reserved for this one UFD installation. The SSH service account must be able to write the job root. [OpenSSH forced commands and restrictions](https://man.openbsd.org/sshd.8)
+
+Point `UFD_SSH_PROFILE` at an absolute path to a private operator-managed JSON file with `host`, `port`, `user`, `identityFile` and `knownHostsFile`. Set the two file paths to absolute paths and provision the server's host public key through a trusted channel. UFD checks the host key strictly and disables credential forwarding, agent selection and interactive prompts. The browser receives only an opaque binding, capabilities and measured hardware. [OpenSSH host-key verification](https://man.openbsd.org/ssh_config.5#StrictHostKeyChecking)
+
+The first SSH adapter runs the existing UFD PNG classifier on a single CPU host. It observes CPU, threads, RAM and storage. NVIDIA VRAM is reported when the fixed hardware command succeeds. GPU execution is unavailable. Costs are unknown. This adapter allows one active remote worker, up to 256 PNGs, 64 MiB of authorized input and a wall-clock limit of 1–3,600 s per attempt. The worker enforces its deadline on the server. These are bounds for this adapter. They do not set limits for other computing providers or future engines.
+
+In Training, choose a dataset assigned to a real project, lock its partitions, select the SSH CPU resource and authorize the data transfer and budget. Consent is pinned to the provider binding, project, dataset version and byte cap. The transfer contains only verified bytes for selected training and validation examples plus numeric class indices. UFD and the agent both verify the file hashes. Neither test files nor answer keys are in the transfer. A sample's PNG bytes appear temporarily on the server, so use a trusted server with appropriate storage and retention.
+
+Each job attempt has a durable ID. SSH retries the serial, idempotent protocol. A transport failure with an unconfirmed outcome marks the local run interrupted. Reconnect to read the existing job and retrieve checkpoint hashes. A confirmed cancellation retains its checkpoints and can start another authorized attempt while transfer consent is current. For a terminal run, explicitly request remote cleanup to remove the known attempt directories. The verified local artifact stays available. An unplanned reboot of the remote OS can leave an orphaned worker slot or job state and needs operator reconciliation. The adapter does not restart unconfirmed work automatically.
+
+For a reproducible check against a dedicated loopback SSH fixture, set `UFD_SSH_PROFILE` and run `node demo/ssh-compute.mjs`. It cuts its own TCP proxy, reconnects to the original remote attempt, validates the exported artifact and requests cleanup. The demo uses only synthetic files and a temporary application data directory.
+
+## Provider and distributed contracts
+
+The requirements below apply when adding private clusters, RunPod, Vast.ai, Bittensor or other providers. External GPU providers remain unavailable.
 
 | Operation | Required contract |
 | --- | --- |
@@ -22,3 +36,12 @@ These are contracts for future adapters. The public API currently has no remote 
 | Retrieve and verify | Download only expected artifacts within declared size bounds. Verify hashes and lineage before publishing them locally. Use approved non-executable formats. Preserve provenance, retain the last verified checkpoint on failure and enforce an explicit retention/deletion policy for remote copies. |
 
 An adapter requires a real end-to-end test of authorization, budget enforcement, transfer refusal, cancellation and integrity before becoming selectable. Local operation does not require accounts or connectivity.
+
+| Distributed capability | Required adapter evidence |
+| --- | --- |
+| Topology and allocation | Describe verified hosts, accelerators, per-device VRAM, locality, interconnect and scheduler allocations. Keep same-host links, low-latency clusters and internet-distributed resources distinct. Publish eligibility and cost evidence per resource. |
+| Launcher and elastic execution | Declare supported PyTorch Distributed, DDP, FSDP, DeepSpeed/ZeRO or Accelerate versions. Schedule world size, ranks and rendezvous within the verified allocation. Provide scoped setup, failure reporting, cancellation and explicit elastic-restart semantics. |
+| Sharded data and checkpoints | Stream approved train and validation shards from immutable manifests. Pin dataset version, ordering and process rank. Publish checkpoint shards with per-file digests, topology and a completion marker. Reassemble or reshard only when the adapter has a verified restore path. |
+| Scale and accounting | Negotiate batch, model, accelerator and transfer budgets against the scheduler and worker evidence. No shared contract fixes a global GPU count, model size or dataset size. Job cost ceilings, versioned leases and retention policies are provider-specific. |
+
+No multi-GPU, multi-node or paid connector is enabled in this release.

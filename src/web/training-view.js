@@ -1,5 +1,5 @@
 
-async function buildTrainingView({ panel, datasets, api, el, button, report }) {
+async function buildTrainingView({ panel, datasets, projects = [], api, el, button, report }) {
   const section = el('section');
   panel.append(section);
   const resources = el('p');
@@ -23,6 +23,19 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   const device = control(t('Ressource de calcul', 'Compute resource'), el('select'));
   const wallBudget = control(t('Durée maximale par tentative (s)', 'Maximum duration per attempt (s)'), el('input'));
   Object.assign(wallBudget, { type: 'number', min: 1, max: 3600, step: 1, value: 3600, required: true });
+  const remoteScope = el('fieldset');
+  const remoteDetails = el('p');
+  const remoteBudget = el('input');
+  const remoteConsent = el('input');
+  Object.assign(remoteBudget, { type: 'number', min: 1, max: 64, step: 1, value: 64 });
+  remoteConsent.type = 'checkbox';
+  const byteLabel = el('label', t('Transfert maximal (Mio) ', 'Maximum transfer (MiB) '));
+  byteLabel.append(remoteBudget);
+  const consentLabel = el('label', t('Autoriser le transfert de ces données d’entraînement et de validation vers le serveur SSH', 'Authorize transfer of these training and validation data to the SSH server') + ' ');
+  consentLabel.prepend(remoteConsent);
+  remoteScope.append(el('legend', t('Autorisation SSH', 'SSH authorization')), remoteDetails, byteLabel, consentLabel);
+  remoteScope.hidden = true;
+  form.append(remoteScope);
   const providerLabels = {
     local: t('Local', 'Local'),
     'private-server': t('Serveur privé', 'Private server'),
@@ -196,12 +209,18 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   const isActive = (run) => ['preparing', 'running', 'cancelling'].includes(run.status);
   const chosen = () => [...checkboxes].filter(([, box]) => box.checked).map(([name]) => name);
   const formatBytes = (value) => (value / 1024 ** 3).toFixed(2) + ' GiB';
+  const remoteSelected = () => device.selectedOptions[0]?.dataset.provider === 'private-server';
+  const selectedProject = () => datasets.find((item) => item.folder === selection?.folder)?.project;
   function payload() {
     const pair = firstCritical.value && secondCritical.value ? [firstCritical.value, secondCritical.value] : null;
     const resource = device.selectedOptions[0].dataset;
     return {
       folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: resource.device,
       compute: { providerId: resource.provider, resourceId: resource.resource, maxWallSeconds: Number(wallBudget.value) },
+      ...(remoteSelected() ? { remoteAuthorization: { confirmed: remoteConsent.checked,
+        projectId: selectedProject(), datasetVersion: selection.datasetVersion,
+        providerBinding: providers.find((item) => item.id === 'private-server')?.binding,
+        maxBytes: Number(remoteBudget.value) * 1024 ** 2 } } : {}),
       ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
       ...(activeEngine()?.language ? { baseId: languageBase.value } : {}),
       classes: chosen(),
@@ -218,6 +237,20 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   }
   function update() {
     const names = chosen();
+    const ssh = remoteSelected();
+    remoteScope.hidden = !ssh;
+    const project = projects.find((item) => item.id === selectedProject());
+    const selectedBytes = selection?.diagnostics?.classes.filter((item) => names.includes(item.name))
+      .reduce((sum, item) => sum + item.inputBytes, 0) ?? 0;
+    const selectedFiles = selection?.classes.filter((item) => names.includes(item.name))
+      .reduce((sum, item) => sum + item.train + item.validation, 0) ?? 0;
+    remoteDetails.textContent = project ? [
+      project.name, selection?.folder, (selectedBytes / 1024 ** 2).toFixed(2) + ' MiB',
+      t('Coût inconnu', 'Cost unknown'),
+    ].filter(Boolean).join(' · ') : t('Associez ce dataset à un projet dans la vue Datasets.', 'Assign this dataset to a project in Datasets.');
+    const limits = providers.find((item) => item.id === 'private-server')?.limits;
+    const remoteDenied = ssh && (!project || !remoteConsent.checked ||
+      selectedBytes > Number(remoteBudget.value) * 1024 ** 2 || selectedFiles > (limits?.maxFiles ?? 0));
     for (const selector of [firstCritical, secondCritical]) {
       const before = selector.value;
       if (JSON.stringify(Array.from(selector.options).slice(1).map((option) => option.value)) !== JSON.stringify(names)) {
@@ -229,7 +262,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       Boolean(firstCritical.value && firstCritical.value === secondCritical.value);
     estimateButton.disabled = !activeEngine()?.needsWeights || !selection || !device.value ||
       names.length < 2 || names.length > 32 || badPair;
-    submit.disabled = busy || downloading || current.some(isActive) || !selection || !engine.value || !device.value ||
+    submit.disabled = busy || downloading || current.some(isActive) || !selection || !engine.value || !device.value || remoteDenied ||
       (activeEngine()?.needsWeights && !readyWeight()) ||
       (activeEngine()?.language ? !selectedBase() || !selection?.textCounts?.train || !selection?.textCounts?.validation
         : names.length < 2 || names.length > 32 || (activeEngine()?.needsWeights && badPair));
@@ -258,7 +291,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   }
   async function detect(refresh = false) {
     const detected = await api('training/engines' + (refresh ? '?refresh=1' : ''));
-    ({ providers } = await api('compute/providers'));
+    ({ providers } = await api('compute/providers' + (refresh ? '?refresh=1' : '')));
     if (!section.isConnected) return;
     const { cpu, availableThreads, memory, gpu } = detected.hardware;
     resources.textContent = [
@@ -267,6 +300,13 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       gpu.status === 'detected' ? (gpu.devices.join(', ') || t('Aucun GPU détecté', 'No GPU detected'))
         : t('GPU non vérifié', 'GPU unverified'),
     ].filter(Boolean).join(' · ');
+    const remote = providers.find((item) => item.id === 'private-server');
+    for (const item of remote?.resources ?? []) resources.append(el('p', [
+      'SSH · ' + item.name, item.availableThreads + t(' fils CPU', ' CPU threads'),
+      formatBytes(item.memory.freeBytes) + t(' de RAM libre', ' RAM free'),
+      formatBytes(item.storage.freeBytes) + t(' sur disque', ' disk free'),
+      ...(remote.observedGpu ?? []).map((gpu) => gpu.name + ' · ' + formatBytes(gpu.vramBytes) + ' VRAM'),
+    ].join(' · ')));
     engines.replaceChildren();
     for (const item of detected.engines) {
       const evidence = item.installed === null ? t('installation non vérifiée', 'installation unverified') :
@@ -279,6 +319,9 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     const previous = engine.value;
     engine.replaceChildren(...detected.engines.filter((item) => item.runnable)
       .map((item) => new Option(names[item.id] ?? item.id, item.id)));
+    if (!engine.options.length || !Array.from(engine.options).some((entry) => entry.value === 'ufd-cpu-png')) {
+      if (remote?.available) engine.add(new Option(names['ufd-cpu-png'], 'ufd-cpu-png'));
+    }
     if (Array.from(engine.options).some((item) => item.value === previous)) engine.value = previous;
     await syncEngine();
   }
@@ -300,7 +343,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
         Object.assign(option.dataset, { provider: provider.id, resource: item.id, device: item.device });
         options.push(option);
       }
-      if (provider.unavailableKinds.includes('gpu')) unavailable(label + ' · GPU');
+      if (provider.unavailableKinds?.includes('gpu')) unavailable(label + ' · GPU');
     }
     device.replaceChildren(...options);
     const chosenResource = options.find((option) => !option.disabled && option.value === previous) ??
@@ -333,6 +376,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   device.onchange = update;
   form.addEventListener('change', (event) => {
     if (event.target !== estimateButton) estimateResult.textContent = '';
+    if (event.target !== remoteConsent) remoteConsent.checked = false;
     update();
   });
   folder.onchange = async () => {
@@ -395,6 +439,12 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       ].join(' · ')));
       if (run.stopReason === 'compute-budget')
         article.append(el('p', t('Durée maximale atteinte.', 'Compute time limit reached.')));
+      if (run.remote && ['complete', 'cancelled', 'failed'].includes(run.status) && !run.remote.cleanedAt)
+        button(article, t('Nettoyer les fichiers distants', 'Clean up remote files'), async () => {
+          if (!window.confirm(t('Supprimer les fichiers et checkpoints de cette exécution sur le serveur SSH ?', 'Delete this run’s files and checkpoints on the SSH server?'))) return;
+          await api('training/runs/' + run.id + '/cleanup-remote', { confirmed: true });
+          await refreshRuns();
+        }, current.some(isActive));
       if (run.progress?.total) {
         const meter = el('progress');
         meter.max = run.progress.total;
@@ -495,8 +545,10 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
           await api('training/runs/' + run.id + '/cancel', {});
           await refreshRuns();
         }, run.status === 'cancelling');
-      if (['cancelled', 'interrupted'].includes(run.status) && run.checkpoint)
-        button(article, t('Reprendre le checkpoint', 'Resume checkpoint'), async () => {
+      if ((run.status === 'interrupted' && run.remote) ||
+          (['cancelled', 'interrupted'].includes(run.status) && run.checkpoint))
+        button(article, run.remote && run.status === 'interrupted' ? t('Se reconnecter au travail SSH', 'Reconnect to SSH job') :
+          t('Reprendre le checkpoint', 'Resume checkpoint'), async () => {
           await api('training/runs/' + run.id + '/resume', {});
           await refreshRuns();
         }, current.some(isActive));

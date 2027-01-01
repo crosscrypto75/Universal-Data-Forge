@@ -83,6 +83,8 @@ PyTorch Blind Evaluation is opt-in through a probed Bubblewrap runtime, on Windo
 
 The [compute provider contract](compute-providers.md) separates resource placement from engine selection. The Training view can dispatch approved engines to local CPU and records the provider and wall-clock budget with the run.
 
+Compute Manager V2 also dispatches the existing CPU PNG adapter to a private SSH host. A pinned host identity and a project-scoped grant gate transfer from the locked reader. The remote job owns its time limit and checkpoints independently of the connection. UFD reconciles the recorded attempt and verifies recovered checkpoints before publishing the usual local training artifact.
+
 The [language training adapter](language-training.md) adds a third local training engine. Its approved base folder is separate from dataset storage and its Python worker receives only verified training and validation text. The existing image protocols remain independent.
 
 [Language Blind Evaluation](language-blind-evaluation.md) reuses the locked reference seal and runs a separate restricted CPU worker. The scoring vault takes the verified JSONL test files, creates an opaque ID per question and retains the expected strings. Benchmark reports store only aggregate outcomes. They require a common locked reference, base fingerprint, runtime and context length.
