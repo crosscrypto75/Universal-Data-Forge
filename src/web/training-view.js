@@ -53,6 +53,34 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     [epochs, 12, 1, 30, 1], [batchSize, 8, 1, 64, 1],
     [learningRate, 0.02, 0.0001, 0.2, 0.0001], [seed, 31, 0, 4294967295, 1],
   ]) Object.assign(node, { type: 'number', value, min, max, step, required: true });
+  const languageOptions = el('fieldset');
+  languageOptions.hidden = true;
+  languageOptions.append(el('legend', t('Transformers · PEFT LoRA', 'Transformers · PEFT LoRA')));
+  function languageField(title, node) {
+    const label = el('label', title + ' ');
+    label.append(node);
+    languageOptions.append(label);
+    return node;
+  }
+  const languageBase = languageField(t('Modèle local préentraîné', 'Local pretrained model'), el('select'));
+  const languageInfo = el('p');
+  languageOptions.append(languageInfo);
+  const languageFields = {};
+  for (const [key, title, value, min, max, step] of [
+    ['accumulation', t('Accumulation des gradients', 'Gradient accumulation'), 1, 1, 8, 1],
+    ['context', t('Contexte (tokens)', 'Context (tokens)'), 64, 16, 128, 1],
+    ['rank', t('Rang LoRA', 'LoRA rank'), 4, 1, 16, 1], ['alpha', 'LoRA alpha', 8, 1, 64, 1],
+    ['dropout', 'LoRA dropout', 0, 0, 0.3, 0.01],
+  ]) {
+    const input = languageField(title, el('input'));
+    Object.assign(input, { type: 'number', value, min, max, step });
+    languageFields[key] = input;
+  }
+  const targets = languageField(t('Modules ciblés', 'Target modules'), el('select'));
+  targets.add(new Option('c_attn', 'c_attn'));
+  targets.add(new Option('c_attn, c_proj', 'c_attn,c_proj'));
+  targets.add(new Option('c_attn, c_proj, c_fc', 'c_attn,c_proj,c_fc'));
+  form.append(languageOptions);
   const classes = el('fieldset');
   const selectionInfo = el('p');
   const visionOptions = el('fieldset');
@@ -106,6 +134,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   submit.type = 'submit';
   form.append(classes, selectionInfo, submit);
   const names = {
+    'transformers-peft-lora': 'Transformers · PEFT LoRA',
     'ufd-cpu-png': t('UFD · classification PNG sur CPU', 'UFD · CPU PNG classification'),
     'pytorch-resnet18': 'PyTorch · ResNet-18', pytorch: 'PyTorch', transformers: 'Transformers', peft: 'PEFT',
   };
@@ -129,9 +158,23 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     validationReplay: t('Validation rejouée depuis le checkpoint', 'Validation replayed from checkpoint'),
   };
   let selection, current = [], choosing = 0, busy = false, polling;
-  let engineChoices = [], providers = [], availableWeights = [], downloading = false;
+  let engineChoices = [], providers = [], availableWeights = [], languageBases = [], downloading = false;
   const activeEngine = () => engineChoices.find((item) => item.id === engine.value);
   const readyWeight = () => availableWeights.some((item) => item.id === weightChoice.value && item.cached);
+  const selectedBase = () => languageBases.find((item) => item.id === languageBase.value && !item.unavailable);
+  function syncLanguageBase() {
+    const base = selectedBase();
+    languageInfo.textContent = base ? [
+      base.architecture, base.parameters.toLocaleString() + t(' paramètres', ' parameters'), base.license,
+      base.revision, base.sha256, t('RAM estimée ', 'Estimated RAM ') + formatBytes(base.estimates.processRamBytes),
+      t('Base sur disque ', 'Base on disk ') + (base.bytes / 1024 ** 2).toFixed(2) + ' MiB',
+      t('CPU · VRAM sans objet', 'CPU · VRAM not applicable'), base.reference,
+    ].join(' · ') : t('Aucune base GPT-2 locale compatible.', 'No compatible local GPT-2 base.');
+    languageFields.context.max = Math.min(128, base?.maxContext ?? 128);
+    if (Number(languageFields.context.value) > Number(languageFields.context.max)) languageFields.context.value = languageFields.context.max;
+    update();
+  }
+  languageBase.onchange = syncLanguageBase;
   async function loadWeights(previous) {
     availableWeights = await api('training/weights');
     weightChoice.replaceChildren(...availableWeights.map((item) => new Option(
@@ -160,11 +203,16 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: resource.device,
       compute: { providerId: resource.provider, resourceId: resource.resource, maxWallSeconds: Number(wallBudget.value) },
       ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
+      ...(activeEngine()?.language ? { baseId: languageBase.value } : {}),
       classes: chosen(),
       config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
         learningRate: Number(learningRate.value), seed: Number(seed.value),
         ...(activeEngine()?.needsWeights ? { inputSize: Number(resolution.value), augmentation: augmentation.value, classBalance: balance.value,
           abstentionTarget: confidence.value ? Number(confidence.value) / 100 : null, criticalConfusion: pair } : {}),
+        ...(activeEngine()?.language ? {
+          ...Object.fromEntries(Object.entries(languageFields).map(([key, node]) => [key, Number(node.value)])),
+          targetModules: targets.value.split(','),
+        } : {}),
       },
     };
   }
@@ -183,7 +231,8 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       names.length < 2 || names.length > 32 || badPair;
     submit.disabled = busy || downloading || current.some(isActive) || !selection || !engine.value || !device.value ||
       (activeEngine()?.needsWeights && !readyWeight()) ||
-      names.length < 2 || names.length > 32 || (activeEngine()?.needsWeights && badPair);
+      (activeEngine()?.language ? !selectedBase() || !selection?.textCounts?.train || !selection?.textCounts?.validation
+        : names.length < 2 || names.length > 32 || (activeEngine()?.needsWeights && badPair));
     engine.disabled = busy || !engine.options.length;
     const enabled = new Set(chosen());
     const selected = selection?.classes.filter((item) => enabled.has(item.name)) ?? [];
@@ -192,7 +241,11 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       .filter((item) => item.trainGroups < 2 || item.validationGroups < 2).map((item) => item.name) ?? [];
     const minClass = Math.min(...selected.map((row) => row.train));
     const maxClass = Math.max(...selected.map((row) => row.train));
-    selectionInfo.textContent = selection ? [
+    selectionInfo.textContent = selection?.textCounts ? [
+      selection.textCounts.train + t(' fichiers pour l’entraînement', ' training files'),
+      selection.textCounts.validation + t(' fichiers pour la validation', ' validation files'),
+      selection.excluded + t(' fichiers exclus', ' excluded files'),
+    ].join(' · ') : selection ? [
       t('Partition verrouillée', 'Locked split') + ' ' + selection.splitId.slice(0, 12),
       selected.reduce((sum, row) => sum + row.train, 0) + t(' images d’entraînement', ' training images'),
       selected.reduce((sum, row) => sum + row.validation, 0) + t(' images de validation', ' validation images'),
@@ -256,10 +309,23 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     device.disabled = !chosenResource;
     weightsPanel.hidden = !selected?.needsWeights;
     visionOptions.hidden = !selected?.needsWeights;
+    languageOptions.hidden = !selected?.language;
+    classes.hidden = !!selected?.language;
     estimateResult.textContent = '';
-    batchSize.max = selected?.needsWeights ? 32 : 64;
+    batchSize.max = selected?.language ? 4 : selected?.needsWeights ? 32 : 64;
+    epochs.max = selected?.language ? 12 : 30;
+    if (Number(epochs.value) > Number(epochs.max)) epochs.value = epochs.max;
     if (Number(batchSize.value) > Number(batchSize.max)) batchSize.value = batchSize.max;
     if (selected?.needsWeights) await loadWeights(weightChoice.value);
+    if (selected?.language) {
+      languageBases = await api('training/language-models');
+      languageBase.replaceChildren(...languageBases.map((item) => {
+        const option = new Option(item.id, item.id);
+        option.disabled = !!item.unavailable;
+        return option;
+      }));
+      syncLanguageBase();
+    }
     await folder.onchange();
   }
   button(section, t('Revérifier les moteurs', 'Refresh engine detection'), () => detect(true));
@@ -281,6 +347,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       const summary = await api('training/selection?' + new URLSearchParams({ folder: folder.value.slice(1), engine: engine.value }));
       if (request !== choosing || !section.isConnected) return;
       selection = summary;
+      if (summary.textCounts) { update(); return; }
       classes.append(el('legend', t('Sélection des classes', 'Select classes')));
       if (!summary.classes.length)
         classes.append(el('p', t('Aucune image compatible avec une classe vérifiée dans ces partitions.',
@@ -319,7 +386,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       article.append(el('h3', run.folder + ' · ' + (status[run.status] ?? run.status)),
         el('p', names[run.engine] + ' · ' + run.completedEpoch + '/' + run.config.epochs +
           t(' époques · ', ' epochs · ') + run.counts.train + ' / ' + run.counts.validation +
-          t(' images · ', ' images · ') + run.classes.join(', ')));
+          (run.base ? t(' fichiers', ' files') : t(' images · ', ' images · ') + run.classes.join(', '))));
       if (run.error) article.append(el('p', run.error));
       if (run.compute) article.append(el('p', [
         providerLabels[run.compute.providerId] ?? run.compute.providerId,
@@ -342,7 +409,8 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
         for (const metric of run.metrics) {
           const entry = el('li', t('Perte entraînement ', 'Training loss ') + metric.training.loss.toFixed(4) +
             t(' · perte validation ', ' · validation loss ') + metric.validation.loss.toFixed(4) +
-            t(' · exactitude validation ', ' · validation accuracy ') + (metric.validation.accuracy * 100).toFixed(1) + '% ');
+            (run.base ? t(' · prochain token correct ', ' · next-token accuracy ')
+              : t(' · exactitude validation ', ' · validation accuracy ')) + (metric.validation.accuracy * 100).toFixed(1) + '% ');
           entry.append(linkFor(run, t('Checkpoint', 'Checkpoint'), { type: 'checkpoint', epoch: metric.epoch }));
           list.append(entry);
         }
@@ -360,7 +428,31 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       }
       if (run.artifact) article.append(linkFor(run, run.pretrained
         ? t('Télécharger la tête Safetensors', 'Download Safetensors head')
-        : t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+        : run.base ? t('Télécharger l’adaptateur LoRA', 'Download LoRA adapter')
+          : t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (run.base) {
+        const recorded = run.metrics.at(-1);
+        article.append(el('p', [run.base.id, run.base.revision, run.base.sha256,
+          recorded && recorded.trainableParameters + t(' paramètres LoRA', ' LoRA parameters')].filter(Boolean).join(' · ')));
+        const exact = recorded?.validation.exactMatch;
+        if (exact) article.append(el('p', t('Correspondance exacte en validation ', 'Validation exact match ') +
+          exact.correct + '/' + exact.count));
+        if (run.artifact) {
+          const input = el('input');
+          input.setAttribute('aria-label', t('Prompt d’essai local', 'Local preview prompt'));
+          input.maxLength = 1024;
+          const output = el('pre');
+          article.append(linkFor(run, t('Configuration PEFT', 'PEFT configuration'), { type: 'adapter-config' }), input);
+          const preview = button(article, t('Essayer localement', 'Preview locally'), async () => {
+            if (!input.value.trim()) return;
+            preview.disabled = true;
+            try { output.textContent = (await api('training/runs/' + run.id + '/preview', { prompt: input.value })).output; }
+            finally { preview.disabled = current.some(isActive) || !input.value.trim(); }
+          }, true);
+          input.oninput = () => { preview.disabled = current.some(isActive) || !input.value.trim(); };
+          article.append(output);
+        }
+      }
       if (run.pretrained) {
         article.append(el('p', [run.device, run.runtime?.torch, run.pretrained.repository, run.pretrained.sha256]
           .filter(Boolean).join(' · ')));

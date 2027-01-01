@@ -241,17 +241,23 @@ export function splitService(library) {
     const eligible = [];
     let excluded = 0;
     const exclusions = { format: 0, bytes: 0, annotation: 0 };
+    const textCounts = { train: 0, validation: 0 };
     for (const row of plan.rows) {
       if (row.partition !== 'train' && row.partition !== 'validation') continue;
       const category = row.annotation?.status === 'verified' && row.annotation.fields.class;
-      const reason = row.type !== 'image' || !adapter.formats.includes(row.format) ? 'format' :
-        row.bytes > adapter.maxBytes ? 'bytes' : !category ? 'annotation' : null;
+      const compatible = adapter.language
+        ? adapter.inputTypes.includes(row.type) && (row.type !== 'structured' || ['json', 'jsonl'].includes(row.format))
+        : row.type === 'image' && adapter.formats.includes(row.format);
+      const reason = !compatible ? 'format' :
+        row.bytes > adapter.maxBytes ? 'bytes' : !adapter.language && !category ? 'annotation' : null;
       if (reason) { excluded++; exclusions[reason]++; continue; }
       eligible.push({ row, category });
+      textCounts[row.partition]++;
     }
     const classes = new Map();
     const coverage = new Map();
     for (const { row, category } of eligible) {
+      if (adapter.language) break;
       if (!classes.has(category)) classes.set(category, { name: category, train: 0, validation: 0 });
       classes.get(category)[row.partition]++;
       if (!coverage.has(category)) coverage.set(category, { train: new Set(), validation: new Set(), bytes: 0 });
@@ -261,6 +267,7 @@ export function splitService(library) {
     }
     return {
       folder, splitId: plan.id, datasetVersion: plan.version, excluded,
+      ...(adapter.language ? { textCounts } : {}),
       diagnostics: { exclusions, classes: [...coverage].map(([name, value]) => ({ name,
         trainGroups: value.train.size, validationGroups: value.validation.size, inputBytes: value.bytes })) },
       classes: [...classes.values()].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
@@ -270,7 +277,7 @@ export function splitService(library) {
         let currentState, heldOut;
         for (const { row, category } of eligible) {
           if (signal?.aborted) return;
-          if (!selected.has(category) || (onlyPartition && row.partition !== onlyPartition)) continue;
+          if ((!adapter.language && !selected.has(category)) || (onlyPartition && row.partition !== onlyPartition)) continue;
           const current = await library.state();
           if (currentState !== current) {
             if (currentState) origins.clear();
@@ -280,7 +287,7 @@ export function splitService(library) {
           }
           check(!heldOut.has(row.sha256), 'Final test bytes are not available to training');
           const file = await library.verifySnapshot(row, origins);
-          yield { file, id: row.id, category, partition: row.partition };
+          yield { file, id: row.id, category, partition: row.partition, format: row.format };
         }
       },
     };

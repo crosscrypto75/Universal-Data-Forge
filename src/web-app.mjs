@@ -207,18 +207,21 @@ export function createUfdServer({
         return json(res, 200, await training.estimate(await body(req)));
       if (url.pathname === '/api/training/weights' && req.method === 'GET')
         return json(res, 200, await training.weights());
+      if (url.pathname === '/api/training/language-models' && req.method === 'GET')
+        return json(res, 200, await training.textBases());
       if (url.pathname === '/api/training/weights' && req.method === 'POST')
         return json(res, 201, await training.downloadWeights(await body(req)));
       if (url.pathname === '/api/training/runs') {
         if (req.method === 'GET') return json(res, 200, await training.list());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
-      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate))?$').exec(url.pathname);
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
         if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
         if (req.method === 'POST' && action === 'cancel') return json(res, 202, await training.cancel(id));
         if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
+        if (req.method === 'POST' && action === 'preview') return json(res, 200, await training.preview(id, await body(req, 8192)));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
         if (req.method === 'GET' && action === 'artifact') {
           const artifact = await training.artifact(id, url.searchParams.get('type'), Number(url.searchParams.get('epoch')));

@@ -25,6 +25,7 @@ const protocols = Object.freeze([
   definition('document-recognition', 'deterministic'),
   definition('code', 'deterministic'),
   definition('text-reasoning', 'human'),
+  definition('text-exact-match', 'deterministic'),
   definition('audio', 'deterministic'),
   definition('structured-data', 'deterministic'),
   definition('other', 'human'),

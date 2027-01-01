@@ -169,3 +169,14 @@ Local GPU, private servers and external GPU providers are unavailable in Compute
 | Model inspection, generation transport and recovery | Verified against a controlled loopback protocol fixture | Checked model fingerprints, denied remote models and cloud-enabled dispatch, bounded prompt and responses, refused redirects, tested missing models, transport errors, cancellation, single-operation concurrency and restart persistence. No prompt, response body or upstream credential field was stored. No real model inference was performed. |
 
 Future connectors remain unavailable. The Ollama adapter uses a compatible local daemon with cloud features disabled and an already installed compatible model. See the [adapter boundaries](ai-connectors-and-benchmarks.md#ai-connector-manager-v1).
+
+## Training Engine V3 · Local language adapter
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Runtime and base registration | Verified on CPU | Transformers 4.57.6 and PEFT 0.18.1 ran forward and backward with PyTorch 2.16.0+cpu. The synthetic GPT-2 base was independently pretrained for 36 steps and contained 35,744 parameters. Its tokenizer, config and Safetensors were fingerprinted. No weights were fetched. |
+| Locked text training, cancellation and resume | Verified via HTTP and local files | Read four permitted train files and one validation JSONL, covering plain text, code, instruction/response and multiturn messages. Training completed despite deliberately replacing the sealed test object's bytes in the disposable fixture. Ordinary test export was denied. Cancelled after epoch 1, restarted and resumed to epoch 12 with 1,024 trainable LoRA parameters. |
+| Measured validation and verified export | Verified | The LoRA parameter fingerprint changed. The final 4,888-byte adapter matched its on-disk and HTTP SHA-256 `42702f74b24f55551f7e8626b1d77352d31e80d6d1f91e73e457327c52b42282`. Validation recorded 2/19 correct next-token predictions and 0/1 exact match on a question presented without its answer. A server restart reloaded the base and adapter and generated a short local continuation. Metrics demonstrate execution on a small synthetic fixture. |
+| Browser and portable PEFT reload | Verified | Chrome headless selected the registered base, dataset and local CPU, saw the exact-match result, and ran a live preview. A standalone offline PEFT loader accepted the exported adapter and configuration and produced finite GPT-2 logits. |
+
+The approved training path is CPU-only and limited to small GPT-2 bases. Pinned remote references are provenance for locally available artifacts. QLoRA, TRL, Unsloth, remote downloads and restricted language Blind Evaluation remain unavailable. Benchmark Engine exposes the planned text exact-match protocol as unavailable until an isolated inference runner and test reference integration are validated. See the [language training guide](language-training.md).

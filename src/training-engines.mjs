@@ -1,4 +1,5 @@
 import { torchVisionAdapter } from './torch-vision.mjs';
+import { languageAdapter } from './language-engine.mjs';
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
@@ -137,7 +138,7 @@ export const cpuPngAdapter = {
 };
 
 export function engineRegistry() {
-  const adapters = new Map([[cpuPngAdapter.id, cpuPngAdapter], [torchVisionAdapter.id, torchVisionAdapter]]);
+  const adapters = new Map([cpuPngAdapter, torchVisionAdapter, languageAdapter].map((adapter) => [adapter.id, adapter]));
   let detected;
   let checkedAt = 0;
   return {
@@ -145,15 +146,20 @@ export function engineRegistry() {
     async status(refresh = false) {
       if (refresh || !detected || Date.now() - checkedAt > 30_000) {
         checkedAt = Date.now();
-        detected = Promise.all([observePython(), observeGpu()]).then(async ([python, gpu]) => {
+        detected = Promise.all([observePython(), observeGpu(), languageAdapter.probe()]).then(async ([python, gpu, language]) => {
           const vision = python.packages.torch && python.packages.torchvision && python.packages.safetensors
             ? await torchVisionAdapter.probe() : null;
-          return [python, gpu, vision];
+          return [python, gpu, vision, language];
         });
       }
-      const [python, gpu, vision] = await detected;
+      const [python, gpu, vision, language] = await detected;
       const memory = { totalBytes: totalmem(), freeBytes: freemem() };
       const catalog = [...adapters.values()].map((adapter) => {
+        if (adapter.language) return {
+          id: adapter.id, version: adapter.version, task: adapter.task, resume: adapter.resume, installed: !!language,
+          runtime: language, devices: language ? adapter.devices : [],
+          runnable: !!language && memory.freeBytes >= adapter.minFreeMemory, language: true,
+        };
         const runtime = adapter.needsWeights ? vision : null;
         const installed = adapter.needsWeights ? (python.status === 'detected' ? Boolean(python.packages.torch) : null) : true;
         return {
@@ -168,6 +174,8 @@ export function engineRegistry() {
         catalog.push({ id, version, installed: python.status === 'detected' ? !!version : null,
           runnable: false, devices: [], resume: false, task: null });
       }
+      for (const id of ['qlora', 'trl', 'unsloth'])
+        catalog.push({ id, installed: null, runnable: false, devices: [], task: null });
       return {
         engines: catalog,
         hardware: { cpu: cpus()[0]?.model ?? null, availableThreads: availableParallelism(), memory, gpu },

@@ -81,7 +81,9 @@ PyTorch Blind Evaluation is opt-in through a probed Bubblewrap runtime, on Windo
 
 ## Photographic training at scale
 
-The [compute provider contract](compute-providers.md) separates resource placement from engine selection. The Training view can dispatch either approved training engine to local CPU and records the provider and wall-clock budget with the run.
+The [compute provider contract](compute-providers.md) separates resource placement from engine selection. The Training view can dispatch approved engines to local CPU and records the provider and wall-clock budget with the run.
+
+The [language training adapter](language-training.md) adds a third local training engine. Its approved base folder is separate from dataset storage and its Python worker receives only verified training and validation text. The existing image protocols remain independent.
 
 The vision worker decodes verified photos in batches, then writes frozen 512-value float32 vectors to per-attempt scratch files under the run directory. Head fitting and validation read only the selected feature rows for each batch. Original encoded images are never spooled by the trainer. The worker drops the scratch files on completion or controlled cancellation. An abrupt host termination can leave a private scratch directory. Restarting rebuilds the features from verified originals. Disk, RAM and duration forecasts are explicit estimates. Duration uses prior local observations for a matching profile when available. A host working-set guard and the bounded sample stream remain in effect. The image-only split now allows up to 12,000 entries with the existing digest and candidate-band indexes. Mixed datasets retain their previous cap. Larger plans still store compact per-item metadata in JSON.
 

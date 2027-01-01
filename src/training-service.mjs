@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rename, statfs, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { freemem } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { check } from './dataset-library.mjs';
 import { visionWeights } from './vision-weights.mjs';
 import { visionFeature } from './torch-vision.mjs';
@@ -9,6 +10,7 @@ import { engineRegistry } from './training-engines.mjs';
 import { computeRegistry, wallBudgetExceeded } from './compute-providers.mjs';
 import { protocol as cpuBlindProtocol } from './blind-inference.mjs';
 import { visionProtocol, visionAbstentionProtocol } from './vision-blind.mjs';
+import { languageModels } from './language-models.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const artifactProtocols = [cpuBlindProtocol, visionProtocol, visionAbstentionProtocol];
@@ -32,7 +34,16 @@ async function publish(path, value) {
   const temporary = path + '.' + randomUUID() + '.tmp';
   try {
     await writeFile(temporary, bytes, { flag: 'wx', mode: 0o600 });
-    await rename(temporary, path);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temporary, path);
+        break;
+      } catch (error) {
+        // A reader or antivirus can briefly block a Windows atomic replacement.
+        if (process.platform !== 'win32' || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code) || attempt >= 5) throw error;
+        await delay(25 * 2 ** attempt);
+      }
+    }
   } finally {
     await unlink(temporary).catch(() => {});
   }
@@ -95,6 +106,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
   const engines = engineRegistry();
   const compute = computeRegistry();
   const weights = visionWeights(dataDir, fetchImpl);
+  const textBases = languageModels(dataDir);
   let active;
   let dispatches = 0;
   let closed = false;
@@ -238,7 +250,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
     return { ...forecasted, budgetSeconds: allocation.maxWallSeconds, compute: allocation };
   }
 
-  async function runEngine(ticket, adapter, source, expectedFiles, checkpoint, pretrained) {
+  async function runEngine(ticket, adapter, source, expectedFiles, checkpoint, pretrained, base) {
     const { run, controller } = ticket;
     const path = runPath(run.id);
     const outcome = {};
@@ -247,13 +259,13 @@ export function trainingService(dataDir, splits, fetchImpl) {
       log(run, checkpoint ? 'resumed' : 'started', { epoch: run.completedEpoch });
       await save(run);
       const result = await compute.run(run.compute, controller, (signal) => adapter.run({
-        classes: run.classes, config: run.config, checkpoint, weights: pretrained,
+        classes: run.classes, config: run.config, checkpoint, weights: pretrained, base,
         device: run.device, counts: run.counts, runDir: path,
         samples: source.samples(run.classes, signal),
         expectedFiles, signal,
         onProgress: ({ type, ...progress }) => { run.progress = progress; },
-        onCheckpoint: async ({ epoch, weights, metrics }) => {
-          const file = 'checkpoint-' + epoch + '.json';
+        onCheckpoint: async ({ epoch, weights, metrics, bytes }) => {
+          const file = 'checkpoint-' + epoch + (adapter.language ? '.safetensors' : '.json');
           const state = {
             schemaVersion: 1, engine: run.engine, engineVersion: run.engineVersion,
             datasetVersion: run.datasetVersion, splitId: run.splitId,
@@ -262,7 +274,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
             config: run.config, epoch, weights,
             ...(metrics.validation.confidencePolicy ? { confidencePolicy: metrics.validation.confidencePolicy } : {}),
           };
-          const integrity = await publish(join(path, file), state);
+          const integrity = await publish(join(path, file), adapter.language ? bytes : state);
           run.checkpoint = { epoch, ...integrity };
           run.completedEpoch = epoch;
           run.metrics.push({ ...metrics, checkpointSha256: integrity.sha256 });
@@ -276,13 +288,15 @@ export function trainingService(dataDir, splits, fetchImpl) {
         log(run, 'cancelled');
       } else {
         check(run.completedEpoch === run.config.epochs, 'Training stopped before the requested epoch count');
-        const weights = await trustedRead(join(path, 'checkpoint-' + run.completedEpoch + '.json'), 1024 ** 2);
+        const extension = adapter.language ? '.safetensors' : '.json';
+        const weights = await trustedRead(join(path, 'checkpoint-' + run.completedEpoch + extension), adapter.maxArtifactBytes ?? 1024 ** 2);
         check(hash(weights) === run.checkpoint.sha256, 'Checkpoint failed integrity verification');
-        const parsed = JSON.parse(weights);
-        const { config, ...model } = parsed;
-        const artifact = adapter.artifact ? adapter.artifact(parsed) : { name: 'model.json', data: model };
+        const parsed = adapter.language ? null : JSON.parse(weights);
+        const { config, ...model } = parsed ?? {};
+        const artifact = adapter.language ? { name: 'adapter_model.safetensors', data: weights } :
+          adapter.artifact ? adapter.artifact(parsed) : { name: 'model.json', data: model };
         const integrity = await publish(join(path, artifact.name), artifact.data);
-        outcome.artifact = adapter.artifact ? { ...integrity, name: artifact.name } : integrity;
+        outcome.artifact = adapter.artifact || adapter.language ? { ...integrity, name: artifact.name } : integrity;
         outcome.status = 'complete';
         log(run, 'complete');
       }
@@ -313,34 +327,50 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const device = previous?.device ?? input.device;
       check(adapter, 'Choose an approved training adapter');
       const allocation = allocationFor(input.compute, device, previous?.compute);
-      const status = adapter.needsWeights ? (await engines.status()).engines.find((item) => item.id === adapter.id) : null;
-      check(adapter.needsWeights ? status?.runnable && status.devices.includes(device) : device === 'cpu',
+      const requiresRuntime = adapter.needsWeights || adapter.language;
+      const status = requiresRuntime ? (await engines.status()).engines.find((item) => item.id === adapter.id) : null;
+      check(requiresRuntime ? status?.runnable && status.devices.includes(device) : device === 'cpu',
         'Choose a detected compatible training device');
-      const runtime = adapter.needsWeights ? status.runtime : null;
+      const runtime = requiresRuntime ? status.runtime : null;
       const pretrained = adapter.needsWeights ? await weights.verified(previous?.pretrained?.id ?? input.weightsId) : null;
+      const base = adapter.language ? await textBases.verified(previous?.base?.id ?? input.baseId) : null;
       check(freemem() >= adapter.minFreeMemory, 'Insufficient available system memory for training');
-      const config = previous?.config ?? settings(input.config, adapter.needsWeights);
+      const config = previous?.config ?? (base ? adapter.settings(input.config, base.item) : settings(input.config, adapter.needsWeights));
       check(!adapter.maxBatch || config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
       const source = await splits.trainingSelection(previous?.folder ?? input.folder, adapter);
       check(source.splitId === (previous?.splitId ?? input.splitId), 'Confirm the currently locked dataset split');
-      const chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
+      let chosen;
+      if (base) {
+        const counts = source.textCounts;
+        const total = counts.train + counts.validation;
+        check(counts.train && counts.validation && total <= adapter.maxExamples,
+          'Choose a locked text dataset with 1–256 compatible files across training and validation');
+        chosen = { counts, total, classes: [] };
+      } else chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
       let checkpoint;
       if (previous) {
         check(adapter.resume && adapter.version === previous.engineVersion &&
           ['interrupted', 'cancelled'].includes(previous.status) &&
           previous.checkpoint && previous.completedEpoch <= previous.config.epochs &&
           previous.datasetVersion === source.datasetVersion, 'This run has no compatible checkpoint to resume');
+        const extension = base ? '.safetensors' : '.json';
         const bytes = await trustedRead(join(await storage(resumeId),
-          'checkpoint-' + previous.completedEpoch + '.json'), 1024 ** 2);
+          'checkpoint-' + previous.completedEpoch + extension), adapter.maxArtifactBytes ?? 1024 ** 2);
         check(hash(bytes) === previous.checkpoint.sha256, 'Checkpoint failed integrity verification');
-        checkpoint = JSON.parse(bytes);
-        if (pretrained) check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 &&
-          checkpoint.device === device && JSON.stringify(checkpoint.runtime) === JSON.stringify(runtime),
-          'PyTorch runtime, device or pretrained weights changed since the checkpoint');
-        check(checkpoint.epoch === previous.completedEpoch && checkpoint.engine === adapter.id &&
-          checkpoint.splitId === source.splitId && JSON.stringify(checkpoint.classes) === JSON.stringify(chosen.classes) &&
-          checkpoint.weights.length === chosen.classes.length * (adapter.features + 1) &&
-          checkpoint.weights.every(Number.isFinite), 'Incompatible checkpoint');
+        if (base) {
+          check(base.item.sha256 === previous.base.sha256 && JSON.stringify(runtime) === JSON.stringify(previous.runtime),
+            'The recorded language base or runtime changed');
+          checkpoint = { epoch: previous.completedEpoch, weights: bytes.toString('base64') };
+        } else {
+          checkpoint = JSON.parse(bytes);
+          if (pretrained) check(checkpoint.pretrained?.sha256 === pretrained.item.sha256 &&
+            checkpoint.device === device && JSON.stringify(checkpoint.runtime) === JSON.stringify(runtime),
+            'PyTorch runtime, device or pretrained weights changed since the checkpoint');
+          check(checkpoint.epoch === previous.completedEpoch && checkpoint.engine === adapter.id &&
+            checkpoint.splitId === source.splitId && JSON.stringify(checkpoint.classes) === JSON.stringify(chosen.classes) &&
+            checkpoint.weights.length === chosen.classes.length * (adapter.features + 1) &&
+            checkpoint.weights.every(Number.isFinite), 'Incompatible checkpoint');
+        }
       } else {
         await mkdir(root, { recursive: true });
         await directory(root);
@@ -350,6 +380,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
         schemaVersion: 1, id: randomUUID(), createdAt: now, engine: adapter.id, engineVersion: adapter.version,
         task: adapter.task, device, folder: source.folder, splitId: source.splitId,
         ...(pretrained ? { pretrained: pretrained.item, runtime } : {}),
+        ...(base ? { base: base.item, runtime } : {}),
         datasetVersion: source.datasetVersion, classes: chosen.classes, counts: chosen.counts,
         ignoredOutsideAdapter: source.excluded, config,
         completedEpoch: 0, metrics: [], logs: [],
@@ -360,11 +391,19 @@ export function trainingService(dataDir, splits, fetchImpl) {
           'Insufficient storage for scratch features and checkpoints');
         run.budget = { ...budget, budgetSeconds: allocation.maxWallSeconds };
       }
+      if (base) {
+        const freeStorageBytes = await diskFree();
+        const storageReserveBytes = (config.epochs + 1) * adapter.maxArtifactBytes;
+        check(freeStorageBytes === null || freeStorageBytes >= storageReserveBytes,
+          'Insufficient space for language checkpoints');
+        run.budget = { kind: 'estimate', storageReserveBytes, freeStorageBytes,
+          processRamBytes: base.item.estimates.processRamBytes, budgetSeconds: allocation.maxWallSeconds };
+      }
       if (!previous) await mkdir(runPath(run.id), { mode: 0o700 });
       Object.assign(run, { compute: allocation, stopReason: null, status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
       await save(run);
-      void runEngine(ticket, adapter, source, chosen.total, checkpoint, pretrained).catch((error) => {
+      void runEngine(ticket, adapter, source, chosen.total, checkpoint, pretrained, base).catch((error) => {
         // Keeping in-memory failure evidence does not claim the run was persisted.
         run.status = 'failed';
         run.error = 'Could not persist training state: ' + error.message;
@@ -391,22 +430,55 @@ export function trainingService(dataDir, splits, fetchImpl) {
 
   async function artifact(id, type, epoch) {
     const run = await get(id);
+    const adapter = engines.adapter(run.engine);
     let file;
     let expected;
+    if (type === 'adapter-config') {
+      check(adapter?.language && run.status === 'complete' && run.artifact, 'No exported LoRA adapter configuration');
+      const { rank, alpha, dropout, targetModules } = run.config;
+      const data = { peft_type: 'LORA', task_type: 'CAUSAL_LM', r: rank, lora_alpha: alpha,
+        lora_dropout: dropout, target_modules: targetModules, fan_in_fan_out: true, bias: 'none',
+        inference_mode: true, base_model_name_or_path: null, revision: null };
+      return { name: 'adapter_config.json', bytes: Buffer.from(JSON.stringify(data, null, 2) + '\n') };
+    }
     if (type === 'model') {
       check(run.status === 'complete' && run.artifact, 'No trained model artifact');
-      file = run.artifact.name === 'model.safetensors' ? 'model.safetensors' : 'model.json';
+      file = adapter?.language ? 'adapter_model.safetensors' : run.artifact.name === 'model.safetensors' ? 'model.safetensors' : 'model.json';
       expected = run.artifact.sha256;
     } else {
       check(type === 'checkpoint' && Number.isInteger(epoch) && epoch > 0 && epoch <= run.completedEpoch,
         'Unknown training checkpoint');
-      file = 'checkpoint-' + epoch + '.json';
+      file = 'checkpoint-' + epoch + (adapter?.language ? '.safetensors' : '.json');
       expected = run.metrics.find((item) => item.epoch === epoch)?.checkpointSha256 ??
         (epoch === run.checkpoint?.epoch ? run.checkpoint.sha256 : null);
     }
-    const bytes = await trustedRead(join(await storage(id), file), 1024 ** 2);
+    const bytes = await trustedRead(join(await storage(id), file), adapter?.maxArtifactBytes ?? 1024 ** 2);
     check(expected && expected === hash(bytes), 'Training artifact failed integrity verification');
     return { name: file, bytes };
+  }
+
+  async function preview(id, { prompt }) {
+    check(typeof prompt === 'string' && prompt.trim() && Buffer.byteLength(prompt) <= 1024, 'Use a short text prompt');
+    const run = await get(id);
+    const adapter = engines.adapter(run.engine);
+    check(run.status === 'complete' && adapter?.language && run.artifact, 'Choose a completed LoRA run');
+    check(!closed && !active, 'Another local training run is active');
+    const ticket = { controller: new AbortController(), run: {} };
+    active = ticket;
+    try {
+      const available = (await engines.status()).engines.find((item) => item.id === adapter.id);
+      check(available?.runnable && JSON.stringify(available.runtime) === JSON.stringify(run.runtime), 'Language runtime changed');
+      const base = await textBases.verified(run.base.id);
+      check(base.item.sha256 === run.base.sha256, 'Language base fingerprint changed');
+      const { bytes } = await artifact(id, 'model');
+      const allocation = allocationFor(undefined, run.device, run.compute);
+      const result = await compute.run(allocation, ticket.controller, (signal) => adapter.run({
+        config: run.config, checkpoint: { epoch: run.completedEpoch, weights: bytes.toString('base64') },
+        base, signal, prompt,
+      }));
+      check(!result.cancelled && typeof result.output === 'string', 'Language preview did not complete');
+      return { output: result.output, sha256: run.artifact.sha256 };
+    } finally { if (active === ticket) active = undefined; }
   }
 
   async function revalidate(id) {
@@ -454,7 +526,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, textBases: textBases.list,
     shutdown() { closed = true; active?.controller.abort(); },
   };
 }

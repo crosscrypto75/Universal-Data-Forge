@@ -70,6 +70,10 @@ In Datasets, assign verified classes to PNG images and lock a split with trainin
 
 Open AI Connections and test an existing local Ollama daemon. The view lists installed model revisions and reports the capabilities Ollama declares. For a prompt trial, select a compatible model and authorize the local request. Ollama must report that its cloud features are disabled. Settings and trial metadata stay local. See the [connector contract](docs/ai-connectors-and-benchmarks.md#ai-connector-manager-v1).
 
+## Local LoRA training
+
+Training offers a CPU Transformers and PEFT LoRA adapter after its local runtime probe succeeds. Choose a licensed, registered GPT-2 base and a locked text dataset, then fit, resume, export and preview the adapter. The [language training guide](docs/language-training.md) covers supported data, setup and a reproducible small demo.
+
 ## Blind evaluation
 
 Open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.

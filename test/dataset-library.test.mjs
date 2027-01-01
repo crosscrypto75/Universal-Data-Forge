@@ -253,3 +253,26 @@ test('an older annotation library without splits can open the split planner', as
   await writeFile(join(w.dir, '.ufd-datasets.json'), JSON.stringify({ schemaVersion: 1, memberships: {}, annotations: {} }));
   assert.equal(await w.endpoint('datasets/split?folder=Legacy'), null);
 });
+
+test('language selection covers verified local text formats without exposing the locked test', async (t) => {
+  const w = await testWorkspace(t);
+  const folder = 'Language';
+  const examples = [
+    ['story.txt', 'text', 'An owl travelled south towards a frozen marsh.', 'train'],
+    ['function.py', 'code', 'def double(value):\n    return value * 2\n', 'train'],
+    ['task.jsonl', 'structured', '{"question":"Which station is nearest?","answer":"West"}', 'validation'],
+    ['sealed.jsonl', 'structured', '{"question":"Find a common tool","answer":"Secret marker"}', 'test'],
+  ];
+  for (const [name, type, bytes] of examples) assert.equal((await w.ingest(folder, name, bytes, type)).status, 201);
+  const { records } = await w.files(folder);
+  const assignments = Object.fromEntries(examples.map(([name, , , partition]) =>
+    [records.find((row) => row.title === name).id, partition]));
+  const plan = await w.endpoint('datasets/split', {
+    folder, privateUse: true, mode: 'manual', ratios: { train: 50, validation: 25, test: 25 }, assignments,
+  });
+  await w.endpoint('datasets/split/lock', { folder, id: plan.id, reviewed: true });
+  const scope = await w.endpoint('training/selection?' + new URLSearchParams({ folder, engine: 'transformers-peft-lora' }));
+  assert.deepEqual(scope.textCounts, { train: 2, validation: 1 });
+  assert.doesNotMatch(JSON.stringify(scope), /Secret marker|sealed.jsonl/);
+  await w.endpoint('datasets/split/export?folder=Language&partition=test', undefined, 400);
+});
