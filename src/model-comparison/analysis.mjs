@@ -93,7 +93,7 @@ export function candidates(results, protocol, registry, limit) {
     // A fine-tuned model of unknown base is never pooled with another: they may not be the same model.
     const unknownBase = result.model.fineTuning !== undefined && result.model.baseSha256 === undefined;
     const key = canonical({ model: result.model, config: result.config ?? {},
-      hardware: result.hardware ?? {}, ...(unknownBase ? { run: result.id } : {}) });
+      hardware: result.hardware ?? {}, conditions: result.conditions ?? {}, ...(unknownBase ? { run: result.id } : {}) });
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   }
@@ -111,7 +111,7 @@ export function candidates(results, protocol, registry, limit) {
       }
       const values = having.map((r) => r.values[id].value);
       // Repeated runs of one seed are not independent: every seed weighs the same, however often it was run.
-      // Runs without a seed cannot be told apart, so together they count as one observation.
+      // A run without a seed may repeat any seed: it adds no observation unless there is no seeded run.
       const bySeed = new Map();
       for (const r of having)
         if (r.result.seed !== undefined)
@@ -119,7 +119,7 @@ export function candidates(results, protocol, registry, limit) {
       const average = (list) => list.reduce((a, b) => a + b, 0) / list.length;
       const perSeed = [...bySeed].sort((a, b) => a[0] - b[0]).map(([, list]) => average(list));
       const unseeded = having.filter((r) => r.result.seed === undefined).map((r) => r.values[id].value);
-      const observations = unseeded.length ? [...perSeed, average(unseeded)] : perSeed;
+      const observations = perSeed.length ? perSeed : [average(unseeded)];
       const single = having.length === 1 ? having[0].result.sampleCount : undefined;
       metrics[id] = {
         state: having.length === runs.length ? 'available' : 'partial',
@@ -138,8 +138,9 @@ export function candidates(results, protocol, registry, limit) {
       // Which artifact each result was measured on. Weights differ by seed, so this is not part of the identity.
       artifacts: runs.filter((r) => r.result.artifactSha256)
         .map((r) => ({ runId: r.result.id, sha256: r.result.artifactSha256 })),
-      // Several runs of which some have no seed: their weight cannot be established.
-      unweightable: runs.length > 1 && seeds.length < runs.length,
+      // Runs without a seed beside seeded ones, or disagreeing with each other: no weight can be given.
+      unweightable: seeds.length < runs.length && (seeds.length > 0 ||
+        new Set(evaluated.map((r) => canonical(r.values))).size > 1),
       distinctSeeds: new Set(seeds).size,
       qualifications: [...new Set(runs.flatMap((r) => r.check.reasons))].sort(compare),
       warnings: [

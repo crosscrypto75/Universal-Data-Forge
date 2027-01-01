@@ -19,7 +19,9 @@ Failures throw `ComparisonError` with `code`: `invalid-input`, `unknown-field`, 
 optionally `conditions`, `hardware {maxRamBytes, maxVramBytes, maxModelBytes}`,
 `reproducibility {minSeeds, parameters}`, `acceptance [{metric, min?, max?}]`. Every criterion needs `min` or `max`, inside the metric's limits,
 with `min <= max`; otherwise `invalid-criterion` (`invalid-selection` for a selection threshold),
-whether or not a selection is requested.
+whether or not a selection is requested. A negative hardware ceiling is `invalid-criterion`; a ceiling
+on a metric the protocol does not collect is `undetermined` in `hardwareCompatibility`, and a selection
+refuses it (`invalid-selection`).
 
 ## Result (one run)
 
@@ -37,14 +39,16 @@ optionally `artifactSha256`, `config`, `seed`, `evaluationSha256`, `conditions`,
 - A run with another stage, protocol, dataset, evaluation set or protocol condition is
   `incompatible`: listed with reasons, no values. Missing evaluation digest or condition makes it
   `qualified`; selection ignores qualified candidates unless `allowQualified`.
-- Runs sharing model, configuration and hardware form a candidate; seeds are its repetitions. `baseSha256` (starting
+- Runs sharing model, configuration, hardware and conditions form a candidate; seeds are its repetitions. `baseSha256` (starting
   weights) is part of the identity; `artifactSha256` differs by seed, so it is only traced in
   `candidates[].artifacts`. A result with `fineTuning` but no `baseSha256` is `qualified`
   (`unknown-base-model`) and never pooled with another.
 - Every seed weighs the same: repeats of a seed are averaged first, and `statistics` (ranking,
   Pareto, interval, instability) is computed over seeds. `runStatistics` covers every run, and limits
-  (acceptance, thresholds, ceilings) still judge the worst run. Runs without a seed count together as
-  one observation; a candidate that mixes them with other runs is `unweightable` and not ranked.
+  (acceptance, thresholds, ceilings) still judge the worst run. A run without a seed adds no observation
+  beside seeded runs, and unseeded runs alone count as one. A candidate that mixes both, or whose
+  unseeded runs disagree, is not ranked (`undocumentedSeeds`). Means are compared at 12 significant
+  digits.
 - `final-test`: descriptive statistics, protocol acceptance and hardware compatibility only. No pairwise test, ranking,
   Pareto front or selection.
 - `selection`: `{ criteria: [{metric, weight}], thresholds?, allowQualified?,
@@ -64,6 +68,7 @@ Three separate report fields, all independent of `selection`:
 - `promotion`: `[{id, blocked, blockers}]`. Blockers: `no-acceptance-criteria`, `acceptance-*`,
   `hardware-*`, `required-metric-missing`, `qualified-results`, `undocumented-seed`, `too-few-seeds`.
   A consumer must not promote a blocked candidate. Not blocked is not a promotion decision.
+  `null` at `final-test`: sealed values never decide a promotion.
 
 ## Metrics
 

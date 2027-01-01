@@ -6,8 +6,7 @@ const ceilings = { maxRamBytes: 'ram_peak_bytes', maxVramBytes: 'vram_peak_bytes
   maxModelBytes: 'model_size_bytes' };
 
 function rules(selection, protocol, registry) {
-  const list = [...(protocol.acceptance ?? []), ...(selection.thresholds ?? []),
-    ...Object.entries(protocol.hardware ?? {}).map(([key, max]) => ({ metric: ceilings[key], max }))];
+  const list = [...(protocol.acceptance ?? []), ...(selection.thresholds ?? []), ...ceilingRules(protocol)];
   for (const rule of list) {
     ensure(protocol.metrics.some((m) => m.id === rule.metric), 'invalid-selection',
       `constraint on a metric absent from the protocol: ${rule.metric}`);
@@ -28,12 +27,8 @@ export const hardwareCompatibility = (all, protocol) => {
   const list = ceilingRules(protocol);
   if (!list.length) return null;
   return all.map((candidate) => {
-    // A ceiling on a measure the protocol does not collect cannot be shown to hold.
-    const absent = list.filter((r) => !candidate.metrics[r.metric]).map((r) => r.metric);
-    const found = constraints(candidate, list.filter((r) => candidate.metrics[r.metric]));
-    const undetermined = [...new Set([...found.undetermined, ...absent])].sort(compare);
-    return { id: candidate.id, status: statusOf({ ...found, undetermined }, 'incompatible', 'compatible'),
-      violated: found.violated, undetermined };
+    const found = constraints(candidate, list);
+    return { id: candidate.id, status: statusOf(found, 'incompatible', 'compatible'), ...found };
   });
 };
 
@@ -55,6 +50,8 @@ export const acceptance = (all, protocol) => (protocol.acceptance?.length
  * it only means this report holds nothing against it.
  */
 export const promotion = (all, protocol, minSeeds) => {
+  // Final-test values never decide who may be promoted.
+  if (protocol.stage === 'final-test') return null;
   const accepted = acceptance(all, protocol);
   const hardware = hardwareCompatibility(all, protocol);
   return all.map((candidate, i) => {
@@ -75,11 +72,11 @@ function constraints(candidate, list) {
   const undetermined = [];
   for (const { metric, min, max } of list) {
     const found = candidate.metrics[metric];
-    const stats = found.runStatistics;
+    const stats = found?.runStatistics;
     // The worst observed run decides.
     if (stats && ((min !== undefined && stats.min < min) || (max !== undefined && stats.max > max)))
       violated.push(metric);
-    else if (found.state !== 'available') undetermined.push(metric);
+    else if (found?.state !== 'available') undetermined.push(metric);
   }
   return { violated: [...new Set(violated)].sort(compare),
     undetermined: [...new Set(undetermined)].sort(compare) };
@@ -134,7 +131,7 @@ export function select(all, selection, protocol, registry) {
     warnings.push('ranking-rests-on-few-seeds');
 
   const total = criteria.reduce((a, c) => a + c.weight, 0);
-  const value = (c, metric) => c.metrics[metric].statistics.mean;
+  const value = (c, metric) => Number(c.metrics[metric].statistics.mean.toPrecision(12));
   const oriented = (c, metric) =>
     (registry.get(metric).better === 'higher' ? 1 : -1) * value(c, metric);
   const range = Object.fromEntries(criteria.map(({ metric }) => {

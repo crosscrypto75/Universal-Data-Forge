@@ -126,6 +126,8 @@ export function loadProtocol(input, registry) {
     ids.add(metric.id);
   }
   ensure(ids.size, 'invalid-input', 'protocol.metrics');
+  for (const [key, max] of Object.entries(protocol.hardware ?? {}))
+    ensure(max >= 0, 'invalid-criterion', key);
   for (const rule of protocol.acceptance ?? []) {
     ensure(ids.has(rule.metric), 'invalid-metric', rule.metric);
     checkBounds(rule, registry.get(rule.metric), 'invalid-criterion');

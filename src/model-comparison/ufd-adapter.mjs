@@ -42,7 +42,12 @@ export function fromUfdTrainingRuns(runs) {
           ? { baseSha256: (run.base ?? run.pretrained).sha256 } : {}) },
       ...(fingerprint(run.artifact?.sha256) ? { artifactSha256: run.artifact.sha256 } : {}),
       config: Object.fromEntries(Object.entries(config)
+        // The adapted layers are part of the recipe.
+        .map(([k, v]) => [k, k === 'targetModules' && Array.isArray(v) ? v.join(',') : v])
         .filter(([, v]) => ['number', 'string', 'boolean'].includes(typeof v))),
+      // Library versions can change what the same recipe produces.
+      ...(run.runtime ? { conditions: Object.fromEntries(Object.entries(run.runtime)
+        .filter(([, v]) => ['number', 'string', 'boolean'].includes(typeof v))) } : {}),
       ...(seed === undefined ? {} : { seed }),
       stage: 'validation',
       protocol: { id: protocol.id, version: protocol.version },
@@ -91,6 +96,7 @@ export function fromUfdBlindComparison(report) {
     const c = row.conditions;
     return {
       id: row.evaluationId,
+      ...(fingerprint(row.model.sha256) ? { artifactSha256: row.model.sha256 } : {}),
       model: { id: row.model.id, version: row.model.sha256, framework: row.model.engine },
       config: Object.fromEntries(Object.entries(row.model.config).filter(([k, v]) =>
         k !== 'seed' && v !== null)),

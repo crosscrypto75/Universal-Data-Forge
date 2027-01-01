@@ -104,3 +104,33 @@ test('B008-05: a missing required metric is no success; an incomplete ranking is
   assert.ok(explored.selection.warnings.includes('exploratory-incomplete-ranking'));
   assert.ok(explored.promotion[0].blockers.includes('required-metric-missing'));
 });
+
+test('review: no promotion verdict from the final test; a negative ceiling is refused with and without selection', () => {
+  const uncollected = compareModels({ protocol: protocol({ hardware: { maxRamBytes: 10 } }), results: base });
+  assert.ok(uncollected.hardwareCompatibility.every((h) => h.status === 'undetermined'));
+  const sealed = compareModels({ protocol: protocol({ stage: 'final-test', acceptance: [{ metric: 'accuracy', min: 0.8 }] }),
+    results: [row('a', 'A', 1, 0.9, undefined, { stage: 'final-test' })] });
+  assert.equal(sealed.promotion, null);
+  for (const selection of [undefined, select]) {
+    assert.throws(() => compareModels({ protocol: withSize({ hardware: { maxModelBytes: -1 } }),
+      results: base, selection }), { code: 'invalid-criterion' });
+  }
+});
+
+test('review: rounding, unseeded repeats and unlisted conditions do not change or blur a decision', () => {
+  const equal = [row('a', 'A', 1, 0.7), row('b', 'B', 1, 0.7)];
+  const repeated = compareModels({ protocol: protocol(), selection: select,
+    results: [...equal, row('a2', 'A', 1, 0.7), row('a3', 'A', 1, 0.7)] });
+  assert.deepEqual(repeated.selection.paretoFront.length, 2);
+  assert.deepEqual(repeated.selection.ranking.map((r) => r.score), [1, 1]);
+  const unseeded = compareModels({ protocol: protocol(), selection: select,
+    results: [row('a', 'A', undefined, 0.9), row('a2', 'A', undefined, 0.9), row('b', 'B', 1, 0.5)] });
+  assert.deepEqual(unseeded.selection.ranking.map(name), ['A', 'B']);
+  const mixed = compareModels({ protocol: protocol(),
+    results: [row('a', 'A', 1, 0.9), row('a2', 'A', 2, 0.5), row('a3', 'A', undefined, 0.7)] });
+  assert.equal(mixed.candidates[0].metrics.accuracy.statistics.n, 2);
+  const conditions = compareModels({ protocol: protocol(), results: [
+    row('a', 'A', 1, 0.9, undefined, { conditions: { temperature: 0 } }),
+    row('a2', 'A', 2, 0.3, undefined, { conditions: { temperature: 1.5 } })] });
+  assert.equal(conditions.candidates.length, 2);
+});
