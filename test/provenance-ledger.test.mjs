@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { canonical, digest } from '../src/provenance/schema.mjs';
+import { provenanceLedger, verifyEnvelope } from '../src/provenance/ledger.mjs';
+
+async function fixture(t) {
+  const directory = await mkdtemp(join(tmpdir(), 'ufd-ledger-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const data = join(directory, 'data');
+  const anchor = join(directory, 'private');
+  const log = join(data, '.ufd-provenance');
+  return { ledger: provenanceLedger(data, anchor), restart: () => provenanceLedger(data, anchor), log };
+}
+
+test('signs canonical manifests and independently anchors their history across restart', async (t) => {
+  const { ledger, restart } = await fixture(t);
+  const [first, second] = await Promise.all([ledger.append('rights', { scope: 'a' }),
+    ledger.append('run', { model: 'b' })]);
+  assert.equal(second.body.previous, digest(first));
+  const signed = await restart().signedManifest({ model: 'b', a: 1 });
+  assert.ok(verifyEnvelope(signed.manifest, signed.publicKey));
+  const equivalent = structuredClone(signed.manifest);
+  equivalent.body.value = { a: 1, model: 'b' };
+  assert.ok(verifyEnvelope(equivalent, signed.publicKey));
+  equivalent.body.value.model = 'c';
+  assert.equal(verifyEnvelope(equivalent, signed.publicKey), false);
+  const other = await fixture(t);
+  assert.equal(verifyEnvelope(signed.manifest, (await other.ledger.snapshot()).publicKey), false);
+  assert.deepEqual(await ledger.snapshot(), await restart().snapshot());
+});
+
+test('rejects modified entries, substituted entries and valid-prefix rollback', async (t) => {
+  const { ledger, restart, log } = await fixture(t);
+  await ledger.append('rights', { use: 'evaluate' });
+  await ledger.append('run', { epoch: 1 });
+  const firstPath = join(log, '000000000001.json');
+  const secondPath = join(log, '000000000002.json');
+  const first = await readFile(firstPath, 'utf8');
+  const modified = JSON.parse(first);
+  modified.body.value.use = 'publish-model';
+  await writeFile(firstPath, canonical(modified) + '\n');
+  await assert.rejects(restart().snapshot(), /authentication failed/);
+  const second = await readFile(secondPath, 'utf8');
+  await writeFile(firstPath, second);
+  await assert.rejects(restart().snapshot(), /authentication failed/);
+  await writeFile(firstPath, first);
+  await rm(secondPath);
+  await assert.rejects(restart().snapshot(), /anchored provenance entry is missing/);
+  await writeFile(join(log, 'entry.pending'), first);
+  await assert.rejects(restart().snapshot(), /anchored provenance entry is missing/);
+  await writeFile(join(log, 'entry.pending'), second);
+  assert.equal((await restart().snapshot()).anchor.sequence, 2);
+  await rename(firstPath, join(log, '000000000003.json'));
+  await assert.rejects(restart().snapshot(), /missing or substituted/);
+});
