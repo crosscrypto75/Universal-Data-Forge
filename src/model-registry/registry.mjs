@@ -15,18 +15,23 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   const ports = { storage, provenance, rights, benchmarks };
   ensure(store && storage?.inspect, 'invalid-input', 'store and storage are required');
   let anchorError = null;
-  // The newest head seen here, and the newest the anchor is known to hold. A new instance knows neither.
-  // Both only move forward, so a slow read or write cannot take back what a later one established.
+  // The newest head seen here, and what the anchor answered when last asked. A new instance knows neither.
+  // Nothing this instance wrote counts as anchored until the anchor has been read back and says so.
   let seen;
-  let confirmed;
+  let observed;
+  let asked = 0;
+  let writing = 0;
   // Revocations asked for and not yet written: they apply here, and are lost with this process.
   const unwritten = new Set();
   const newer = (head, than) => !than || head.sequence > than.sequence;
   const see = (head) => { if (newer(head, seen)) seen = head; };
-  const confirm = (head) => {
-    if (newer(head, confirmed)) confirmed = head;
-    if (confirmed.hash === seen?.hash) anchorError = null;
-  };
+  /** An answer to a question asked earlier never replaces the answer to a later one. */
+  async function look() {
+    const ticket = ++asked;
+    const hash = (await anchor?.latest()) ?? null;
+    if (!observed || ticket > observed.ticket) observed = { ticket, hash, at: now() };
+    return hash;
+  }
   const headOf = (journal) => ({ sequence: journal.length, hash: journal.at(-1)?.hash ?? null });
   const now = () => new Date(clock()).toISOString();
 
@@ -34,7 +39,7 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   async function load() {
     // The anchor is read first: the state read after it is never older than what it holds.
     let anchored;
-    try { anchored = await anchor?.latest(); } catch (error) {
+    try { anchored = await look(); } catch (error) {
       anchorError = error.message;
       throw error;
     }
@@ -54,8 +59,7 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
     }
     ensure(!anchored || heads.has(anchored), 'history-truncated', 'the anchored entry is missing');
     see(headOf(state.journal));
-    const at = anchored ? state.journal.findIndex((e) => e.hash === anchored) + 1 : 0;
-    if (at || !state.journal.length) confirm({ sequence: at, hash: anchored ?? null });
+    if (held()) anchorError = null;
     for (const r of Object.values(state.revisions)) {
       ensure(r.id === revisionId(r), 'corrupt-revision', r.id);
       // Parents exist before their children, which excludes cycles.
@@ -68,8 +72,10 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   function consistent(state) {
     const current = {};
     const approved = new Set();
+    const excluded = new Set();
     for (const entry of state.journal) {
       if (entry.type === 'approved') approved.add(`${entry.revision} ${entry.digest}`);
+      if (entry.type === 'evidence-excluded') excluded.add(`${entry.revision} ${entry.reference} ${entry.resultDigest}`);
       if (['promoted', 'rolled-back'].includes(entry.type)) current[entry.channel] = entry.revision;
       if (entry.type === 'revoke') {
         const r = state.revisions[entry.revision];
@@ -77,6 +83,9 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
           'corrupt-revision', 'a revocation was removed');
       }
     }
+    for (const r of Object.values(state.revisions))
+      ensure((r.excluded ?? []).every((e) => excluded.has(`${r.id} ${e.reference} ${e.resultDigest}`)),
+        'corrupt-revision', 'unrecorded exclusion');
     for (const r of Object.values(state.revisions))
       ensure(r.approvals.every((a) => approved.has(`${r.id} ${a.digest}`)) &&
         (r.state !== 'approved' || r.approvals.some((a) => !a.void)), 'corrupt-revision', 'unrecorded approval');
@@ -101,17 +110,21 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
     try {
       const head = headOf((await store.read()).journal);
       see(head);
-      await anchor?.record(head.hash);
-      confirm(head);
+      writing++;
+      try { await anchor?.record(head.hash); } finally { writing--; }
+      // An older write may have landed last: only what the anchor answers now is believed.
+      await look();
+      if (held()) anchorError = null;
     } catch (error) { anchorError = error.message; }
     return result;
   }
-  const held = () => seen !== undefined && confirmed?.hash === seen.hash;
+  // While a write of ours is still out, it may yet replace what the anchor holds.
+  const held = () => !writing && seen !== undefined && Boolean(observed) && observed.hash === seen.hash;
   const health = () => ({ anchored: Boolean(anchor) && !anchorError && held(), anchorError });
   /** Local history, and how far the anchor is known to vouch for it. */
   const anchoring = () => ({ state: !anchor ? 'unconfigured' : seen === undefined ? 'unknown'
     : held() && !anchorError ? 'anchored' : 'pending', localHead: seen?.hash ?? null,
-    anchoredHead: confirmed?.hash ?? null, unwrittenRevocations: [...unwritten].sort(compare) });
+    anchoredHead: observed?.hash ?? null, observedAt: observed?.at ?? null, unwrittenRevocations: [...unwritten].sort(compare) });
   /** Anchors the present history again after a failure, and records that it was done. */
   async function reanchor({ actor }) {
     await permit('register', actor);
@@ -216,6 +229,31 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
       r.evidence.push(reference);
       touch(r);
       record(s, 'evidence-added', actor, { revision: id, reference });
+    });
+  }
+
+  /**
+   * Sets aside an attached result which names no valid digest. The reference stays, the decision is a
+   * person's and is journalled, and it holds only for the content which was examined.
+   */
+  async function excludeEvidence(id, reference, { actor, reason }) {
+    await permitPerson('exclude-evidence', actor);
+    words(reason, 'reason');
+    const revision = get((await load()).revisions, id, 'unknown-revision');
+    ensure(revision.evidence.includes(reference), 'unknown-evidence', String(reference));
+    let result;
+    try { result = await benchmarks?.fetch(reference); } catch { result = null; }
+    // A result which cannot be read now might be a good or a bad one: it is not set aside.
+    ensure(result && typeof result === 'object', 'unavailable', 'the result cannot be examined');
+    ensure(!hex(result.artifactSha256), 'invalid-input', 'only a result without a valid digest can be excluded');
+    const examined = digest(result);
+    return commit((s) => {
+      const r = get(s.revisions, id, 'unknown-revision');
+      ensure(!r.excluded?.some((e) => e.reference === reference && e.resultDigest === examined),
+        'already-exists', reference);
+      (r.excluded ??= []).push({ reference, resultDigest: examined, reason, actor, at: now() });
+      touch(r);
+      record(s, 'evidence-excluded', actor, { revision: id, reference, resultDigest: examined, reason });
     });
   }
 
@@ -574,6 +612,6 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   const channel = async (modelId, name) => get((await load()).channels, key(modelId, name), 'unknown-channel');
 
   return { addFamily, addModel, register, verify, addEvidence, definePolicy, qualify, recommend, approve,
-    defineChannel, promote, rollback, resolve, deprecate, archive, restore, revoke, orphans, show, diff,
+    excludeEvidence, defineChannel, promote, rollback, resolve, deprecate, archive, restore, revoke, orphans, show, diff,
     search, history, channel, health, anchoring, reanchor };
 }

@@ -48,6 +48,10 @@ async function results(revision, policy, ports) {
     let result;
     try { result = await ports.benchmarks.fetch(reference); } catch { result = null; }
     const p = policy.protocol;
+    // Set aside by a person, and only while it is still what that person examined.
+    const excluded = result && typeof result === 'object' && !hex(result.artifactSha256) &&
+      revision.excluded?.some((e) => e.reference === reference && e.resultDigest === digest(result));
+    if (excluded) { refused.push({ reference, reason: 'excluded' }); continue; }
     // Anything which is not a result bound to some weights is unreadable, not "about another model".
     const reason = !result || typeof result !== 'object' || !hex(result.artifactSha256) ? 'unavailable'
       : result.stage === 'final-test' || await ports.benchmarks.isSealed?.(result.evaluationSha256) ? 'protected-evaluation'

@@ -75,3 +75,15 @@ UFD-006 stays the only rights authority (model subjects and `inference` still mi
 real data). UFD-007 stays the provenance authority. UFD-008 results must be bound to the weight digest they
 measured and must name the machine (`hardware.id`, `machine`, `cpu` or `gpu`). UFD-011 references do not
 prove the exported model. UFD-014/015: nothing here reserves or isolates; a promotion is not a deployment.
+
+## COR-003 third and last cycle (2027-01-02)
+
+Starting commit `88040a52dafb8bae009d462fd9a97a8df74594f8`. Corrects the two Medium defects listed above.
+
+- `health()` is `anchored` only when the last answer of `anchor.latest()` equals the newest head seen here and no
+  write of this instance is outstanding. It remains an observation (`anchoring().observedAt`): another instance
+  may write afterwards. Truncation detection still needs an anchor which never goes back (compare-and-set): that
+  is the anchor's contract, under UFD-007.
+- `excludeEvidence(revision, reference, { actor, reason })`: a person (permission `exclude-evidence`) sets aside a
+  result which names no valid digest. Journalled, the reference stays, it never counts, and it holds only for the
+  examined content. A result which cannot be fetched cannot be excluded.

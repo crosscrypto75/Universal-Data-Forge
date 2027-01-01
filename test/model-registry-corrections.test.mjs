@@ -190,3 +190,84 @@ test('review: unreadable answers and unnamed machines never give a pass', async 
     assert.equal((await p.judge()).criteria[0].outcome, 'not-measured', JSON.stringify(hardware));
   }
 });
+
+test('cycle 3: a late older anchoring is never reported as anchored', async () => {
+  const log = [];
+  let hold = null;
+  let release;
+  const anchor = { latest: async () => log.at(-1) ?? null, record: async (value) => {
+    if (hold) { const wait = hold; hold = null; await wait; }
+    log.push(value);
+  } };
+  const c = await setup({ anchor });
+  await c.model();
+  assert.equal(c.registry.health().anchored, true);
+  hold = new Promise((resolve) => { release = resolve; });
+  const slow = c.registry.addModel({ id: 'a', name: 'a' }, alice);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await c.registry.addModel({ id: 'b', name: 'b' }, alice);
+  // A write is still out: nothing is claimed, although the anchor holds the head for now.
+  assert.equal(c.registry.health().anchored, false);
+  release();
+  await slow;
+  await c.registry.history();
+  assert.equal(c.registry.health().anchored, false);
+  assert.equal(c.registry.anchoring().state, 'pending');
+  assert.notEqual(c.registry.anchoring().anchoredHead, c.registry.anchoring().localHead);
+  assert.equal((await c.registry.reanchor(alice)).state, 'anchored');
+});
+
+test('cycle 3: a result without a valid digest can be set aside by a person, and only that', async () => {
+  const c = await setup();
+  await c.prepared();
+  const a = await c.approved('plants', 'a');
+  await c.registry.promote('plants', 'production', a.id, { ...alice, expected: null });
+  const bad = { metrics: { accuracy: { value: 0.1, unit: 'ratio' } } };
+  c.world.results.set('no-digest', bad);
+  await c.registry.addEvidence(a.id, 'no-digest', alice);
+  assert.equal((await c.registry.resolve('plants', 'production')).usable, false);
+  const why = { reason: 'produced without a file digest' };
+  await assert.rejects(c.registry.excludeEvidence(a.id, 'no-digest', { actor: 'bot', ...why }),
+    { code: 'not-authorised' });
+  await assert.rejects(c.registry.excludeEvidence(a.id, a.assessment && 'result-1', { ...alice, ...why }),
+    { code: 'invalid-input' });
+  c.world.results.delete('no-digest');
+  await assert.rejects(c.registry.excludeEvidence(a.id, 'no-digest', { ...alice, ...why }), { code: 'unavailable' });
+  c.world.results.set('no-digest', bad);
+  await c.registry.excludeEvidence(a.id, 'no-digest', { ...alice, ...why });
+  assert.equal((await c.registry.resolve('plants', 'production')).usable, true);
+  const shown = await c.registry.show(a.id);
+  assert.ok(shown.evidence.includes('no-digest'));
+  assert.equal(shown.excluded[0].actor, 'alice');
+  assert.equal((await c.registry.history()).at(-1).type, 'evidence-excluded');
+  // Once it names these weights it is evidence again, and an unfavourable one counts.
+  c.world.results.set('no-digest', { ...c.world.results.get('result-1'), ...bad, artifactSha256: a.weights });
+  assert.equal((await c.registry.resolve('plants', 'production')).usable, false);
+});
+
+test('cycle 3: an excluded result never satisfies a criterion, and the corrected one is judged again', async () => {
+  const c = await setup();
+  await c.prepared();
+  const n = await c.revision('plants', 'n');
+  await c.registry.verify(n.id, alice);
+  c.world.results.set('no-digest', { metrics: { accuracy: { value: 0.99, unit: 'ratio' } } });
+  await c.registry.addEvidence(n.id, 'no-digest', alice);
+  const judge = () => c.registry.qualify(n.id, { policy: 'release@1', ...alice });
+  assert.equal((await judge()).passed, false);
+  await c.registry.excludeEvidence(n.id, 'no-digest', { ...alice, reason: 'names no file' });
+  const alone = await judge();
+  assert.equal(alone.passed, false);
+  assert.equal(alone.criteria[0].outcome, 'not-measured');
+  await c.registry.addEvidence(n.id, c.benchmark(n, 0.9), alice);
+  assert.equal((await judge()).passed, true);
+});
+
+test('cycle 3: an exclusion which the journal does not record is refused', async () => {
+  const c = await setup();
+  await c.prepared();
+  const a = await c.approved('plants', 'a');
+  await c.deps.store.transaction((s) => {
+    s.revisions[a.id].excluded = [{ reference: 'result-1', resultDigest: 'x' }];
+  });
+  await assert.rejects(c.registry.history(), { code: 'corrupt-revision' });
+});
