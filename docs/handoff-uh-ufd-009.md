@@ -59,13 +59,18 @@ the planner side only (`deviceEstimate`): the UFD-010 adapter still shows both u
 Contract changes are in `resource-planner-integration.md`. Tests: `node --test` 132 passed, 0 failed.
 Regressions: `test/resource-planner-corrections.test.mjs`.
 
-Residual limits, open after the second and last allowed cycle:
+Third cycle (authorised exceptionally): commit `039c125`. Announced savings are computed on the
+reserved figures, `shared` and `unified` agree, contradictions follow renamed devices. Its
+counter-review confirmed no defect in these. Tests after it: 135 passed, 0 failed.
 
-- `recommendations[].requiredUpperBytesAfter` uses the device need only, not the reserved figure: it
-  can announce a saving that the reservation does not have.
-- One source saying `shared` and another `unified` is treated as a contradiction (`unknown`, both
-  memories reserved). Cautious but wrong; introduced by the second cycle.
-- A memory-type contradiction is missed if the merge replaces the device's model name.
-- One reviewer run reported 131/132 once, test not captured; seven further full runs passed 132/132.
+B009-X1 and B009-X2 are **not closed** until the UFD-010 adapter uses `deviceEstimate` (planned for
+COR-002, not started).
+
+Residual limits:
+
+- Not reproduced, read only: `memory.unified: true` with a device declared `dedicated` is not reported
+  as a contradiction; a model name that prefixes another followed by a dot could share its conflict.
+- One reviewer run during the second cycle reported 131/132, test not captured. Not seen again in
+  later runs; logs of the latest are kept outside the repository.
 - Shared-memory reservation takes the larger need, assuming no simultaneous host staging copy.
 - No estimate was calibrated against a measurement; no GPU was used.
