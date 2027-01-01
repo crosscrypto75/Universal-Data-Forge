@@ -13,6 +13,7 @@ UFD modules. It advises; it never selects, reserves, configures or starts anythi
 | `mergeInventory([{ source, level, observation }])` | merge observations of one host |
 | `estimateResources(workload)` | memory and storage ranges with assumptions and missing inputs |
 | `planResources({ inventory, workload, safetyMargin })` | verdicts per device, multi-device strategies, recommendations |
+| `deviceEstimate(plan, deviceId)` | verdict and reservation figures of one device, for admission |
 
 A provider is `{ id, level, collect() }`. Levels are `declared`, `detected`, `verified`; an
 observation cannot claim more than its provider's level. Errors are `PlannerError` with `code`:
@@ -39,7 +40,36 @@ Required `mode` (`inference`, `full-training`, `lora`, `qlora`, `head-training`)
 
 Per device: `compatible-by-estimate`, `compatible-with-conditions` (read `conditions`), `unknown`,
 `insufficient` (the lower bound already exceeds a total capacity or free storage). The plan's verdict
-is the best device's. Multi-device strategies are at best conditional, or `not-applicable`.
+is the best device's (`verdictScope: 'best-device'`). Multi-device strategies are at best conditional,
+or `not-applicable`; a common shortage (storage, host memory) makes them `insufficient`, and an
+accelerator whose memory type is unknown is never counted as a private memory (`unknown` when two
+private memories cannot be established).
+
+Each assessment has `memory`: `host` (CPU), `dedicated`, `shared` or `unknown`.
+
+## Admission (roles)
+
+The planner estimates and recommends; the resource controller (UFD-014) reserves; the sandbox manager
+(UFD-015) applies the physical limits available. The planner is not a second allocation authority.
+
+An experiment planner must take its figures from `deviceEstimate(plan, deviceId)`, never from
+`plan.verdict` or `plan.estimate`. It returns `{ verdict, device, memory, ramBytes, vramBytes,
+storageBytes, seconds: null, cost: null }`, with the safety margin applied:
+
+| memory | ramBytes | vramBytes |
+| --- | --- | --- |
+| `host`, `shared` | max(device need, host need) | 0 |
+| `dedicated` | host need | device need |
+| `unknown` | max(device need, host need) | device need |
+
+An unknown device id gives `unknown` with null figures; so does an incomplete estimate for the
+memory figures, and an unknown dataset size for `storageBytes`. The UFD-010 adapter
+`estimateFromResourcePlan` does not call it yet: that change belongs to UFD-010.
+
+## Capacities
+
+Free space above the total, within one observation or after the merge, is dropped (unknown) and
+listed in `conflicts` with `reason: 'available-exceeds-total'`.
 
 ## Estimation assumptions
 

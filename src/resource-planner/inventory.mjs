@@ -44,6 +44,31 @@ function match(devices, incoming, taken) {
     !(incoming.stableId && d.stableId && d.stableId.value.split(':')[0] === incoming.stableId.split(':')[0]));
 }
 
+const capacities = [['totalBytes', 'availableBytes'], ['virtualTotalBytes', 'virtualAvailableBytes']];
+const impossible = (field, total, available) => ({ field, reason: 'available-exceeds-total',
+  values: [total, available] });
+
+// Free space above the total is impossible: the free figure becomes unknown and the fact stays visible.
+function withoutImpossible(values, path, source, conflicts) {
+  const kept = { ...values };
+  for (const [total, free] of capacities)
+    if (kept[total] !== undefined && kept[free] !== undefined && kept[free] > kept[total]) {
+      conflicts.push(impossible(`${path}.${free}`, { value: kept[total], source }, { value: kept[free], source }));
+      delete kept[free];
+    }
+  return kept;
+}
+
+// The same check across sources, once their facts are merged.
+function dropImpossible(facts, path, conflicts) {
+  for (const [total, free] of capacities)
+    if (facts[total] && facts[free] && facts[free].value > facts[total].value) {
+      const pick = ({ value, source }) => ({ value, source });
+      conflicts.push(impossible(`${path}.${free}`, pick(facts[total]), pick(facts[free])));
+      delete facts[free];
+    }
+}
+
 /** `sources`: [{ source, level, observation }] of the same host. */
 export function mergeInventory(sources) {
   const inventory = { schemaVersion: 1, host: {}, cpu: {}, memory: {}, accelerators: [], links: [],
@@ -58,7 +83,8 @@ export function mergeInventory(sources) {
     // A source can never claim more than the host grants it.
     const cap = (claimed) => (claimed && rank(claimed) < rank(level) ? claimed : level);
     for (const group of ['host', 'cpu', 'memory', 'storage', 'software'])
-      mergeInto(inventory[group], valid[group], cap(own), source, group, conflicts);
+      mergeInto(inventory[group], valid[group] && withoutImpossible(valid[group], group, source, conflicts),
+        cap(own), source, group, conflicts);
     const taken = new Set();
     for (const device of valid.accelerators ?? []) {
       const { level: claimed, index, ...fields } = device;
@@ -68,11 +94,14 @@ export function mergeInventory(sources) {
         accelerators.push(target);
       }
       taken.add(target);
-      mergeInto(target, fields, cap(claimed ?? own), source,
-        `accelerator:${target.model?.value ?? device.model}`, conflicts);
+      const path = `accelerator:${target.model?.value ?? device.model}`;
+      mergeInto(target, withoutImpossible(fields, path, source, conflicts), cap(claimed ?? own), source,
+        path, conflicts);
     }
     for (const link of valid.links ?? []) inventory.links.push({ ...link, level: cap(own), source });
   }
+  for (const group of ['memory', 'storage']) dropImpossible(inventory[group], group, conflicts);
+  for (const device of accelerators) dropImpossible(device, `accelerator:${device.model.value}`, conflicts);
   accelerators.sort((a, b) => compare(a.model.value, b.model.value) ||
     compare(a.stableId?.value ?? '', b.stableId?.value ?? ''));
   accelerators.forEach((device, i) => { device.id = `accelerator-${i}`; });

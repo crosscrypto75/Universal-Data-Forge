@@ -6,21 +6,45 @@ export const VERDICTS = Object.freeze(['compatible-by-estimate', 'compatible-wit
   'unknown', 'insufficient']);
 const [FITS, CONDITIONAL, UNKNOWN, INSUFFICIENT] = VERDICTS;
 const value = (fact) => fact?.value;
+// An inventory built elsewhere is not trusted either: impossible free space is unknown.
+const possible = (free, total) => (free !== undefined && total !== undefined && free > total ? undefined : free);
 
 function targets(inventory) {
   const memory = inventory.memory ?? {};
   const cpu = { id: 'cpu', kind: 'cpu', model: value(inventory.cpu?.model) ?? null,
-    total: value(memory.totalBytes), available: value(memory.availableBytes), shared: true };
+    total: value(memory.totalBytes), available: possible(value(memory.availableBytes), value(memory.totalBytes)),
+    shared: true, memory: 'host' };
   return [cpu, ...inventory.accelerators.map((a) => {
     const unified = value(memory.unified) && value(a.memoryType) !== 'dedicated';
     const shared = unified || ['shared', 'unified'].includes(value(a.memoryType));
     return { id: a.id, kind: value(a.kind) ?? 'gpu', model: value(a.model), vendor: value(a.vendor),
       // Shared memory is the host's memory: it is never added to it.
       total: shared ? value(memory.totalBytes) : value(a.totalBytes),
-      available: shared ? value(memory.availableBytes) : value(a.availableBytes),
-      shared, memoryTypeKnown: Boolean(a.memoryType) || Boolean(unified),
+      available: shared ? possible(value(memory.availableBytes), value(memory.totalBytes))
+        : possible(value(a.availableBytes), value(a.totalBytes)),
+      // Three states: an unknown memory is never taken for a private one.
+      shared, memory: shared ? 'shared' : value(a.memoryType) === 'dedicated' ? 'dedicated' : 'unknown',
       runtimes: a.runtimes ?? {}, precisions: a.precisions ?? {} };
   })];
+}
+
+// What the host and its disk must provide, however the model is split across devices.
+function commonLimits(need, inventory, offHost) {
+  const short = [];
+  const conditions = [];
+  if (need.storage.datasetBytes === null && need.mode !== 'inference') conditions.push('dataset-size-unknown');
+  const freeStorage = possible(value(inventory.storage?.availableBytes), value(inventory.storage?.totalBytes));
+  if (freeStorage === undefined) conditions.push('free-storage-unknown');
+  else if (need.storage.totalBytes > freeStorage) short.push('storage');
+  const hostTotal = value(inventory.memory?.totalBytes);
+  const hostFree = possible(value(inventory.memory?.availableBytes), hostTotal);
+  if (offHost) {
+    if (hostTotal !== undefined && need.host.lower > hostTotal) short.push('host-memory');
+    else if (hostFree === undefined) conditions.push('host-memory-unknown');
+    else if (need.host.upper > hostFree) conditions.push('host-memory-may-be-short');
+  }
+  if (inventory.conflicts.some((c) => /^(memory|storage)\./.test(c.field))) conditions.push('contradictory-inventory');
+  return { short, conditions };
 }
 
 // `constraints` rule a target out, `conditions` must be checked before relying on it.
@@ -33,17 +57,9 @@ function assess(target, need, workload, inventory, margin) {
 
   if (target.total !== undefined && required.lower > target.total) short.push('memory');
   if (inventory.memory?.totalBytes?.level === 'declared') conditions.push('inventory-only-declared');
-  if (need.storage.datasetBytes === null && need.mode !== 'inference') conditions.push('dataset-size-unknown');
-  const freeStorage = value(inventory.storage?.availableBytes);
-  if (freeStorage === undefined) conditions.push('free-storage-unknown');
-  else if (need.storage.totalBytes > freeStorage) short.push('storage');
-  const hostTotal = value(inventory.memory?.totalBytes);
-  const hostFree = value(inventory.memory?.availableBytes);
-  if (target.kind !== 'cpu') {
-    if (hostTotal !== undefined && need.host.lower > hostTotal) short.push('host-memory');
-    else if (hostFree === undefined) conditions.push('host-memory-unknown');
-    else if (need.host.upper > hostFree) conditions.push('host-memory-may-be-short');
-  }
+  const common = commonLimits(need, inventory, target.kind !== 'cpu');
+  short.push(...common.short);
+  conditions.push(...common.conditions);
 
   if (target.kind === 'cpu') {
     if (workload.mode === 'qlora') constraints.push('qlora-needs-a-supported-accelerator');
@@ -53,12 +69,12 @@ function assess(target, need, workload, inventory, margin) {
     if (!Object.values(target.runtimes).includes('verified')) conditions.push('compute-runtime-not-verified');
     if (precisions.some((p) => target.precisions[p] !== 'verified'))
       conditions.push('precision-support-not-verified');
-    if (!target.memoryTypeKnown) conditions.push('memory-type-unknown');
+    if (target.memory === 'unknown') conditions.push('memory-type-unknown');
     if (target.shared) conditions.push('shared-with-host-memory');
   }
   if (workload.weightPrecision.startsWith('int') && !value(inventory.software?.bitsandbytes))
     conditions.push('quantization-support-not-verified');
-  if (inventory.conflicts.some((c) => c.field.startsWith(target.kind === 'cpu' ? 'memory' : `accelerator:${target.model}`)))
+  if (inventory.conflicts.some((c) => target.kind !== 'cpu' && c.field.startsWith(`accelerator:${target.model}`)))
     conditions.push('contradictory-inventory');
 
   let verdict;
@@ -72,7 +88,7 @@ function assess(target, need, workload, inventory, margin) {
     verdict = conditions.length ? CONDITIONAL : FITS;
   }
   const headroom = target.available === undefined ? null : target.available - required.upper;
-  return { target: target.id, kind: target.kind, model: target.model, verdict,
+  return { target: target.id, kind: target.kind, memory: target.memory, model: target.model, verdict,
     requiredBytes: required, totalBytes: target.total ?? null, availableBytes: target.available ?? null,
     worstCaseHeadroomBytes: headroom, insufficient: short, constraints,
     conditions: [...new Set(conditions)].sort(compare),
@@ -98,8 +114,11 @@ function recommendations(workload, devices, inventory, margin, current) {
   if (batch > 1) {
     const half = Math.max(1, Math.floor(batch / 2));
     propose('reduce-batch-size', { batchSize: half }, 'may change convergence or throughput');
+    // Only an exact divisor keeps the effective batch.
+    let micro = half;
+    while (batch % micro) micro -= 1;
     if (training) propose('gradient-accumulation',
-      { batchSize: half, gradientAccumulation: (workload.gradientAccumulation ?? 1) * Math.ceil(batch / half) },
+      { batchSize: micro, gradientAccumulation: (workload.gradientAccumulation ?? 1) * (batch / micro) },
       'keeps the effective batch; slower');
   }
   if (training && !workload.gradientCheckpointing)
@@ -125,18 +144,24 @@ export function multiDevice(inventory, workload, need, margin) {
   const devices = targets(inventory).filter((d) => d.kind !== 'cpu');
   if (devices.length < 2) return [];
   const training = workload.mode !== 'inference';
-  const dedicated = devices.filter((d) => !d.shared);
+  const dedicated = devices.filter((d) => d.memory === 'dedicated');
+  const unclassified = devices.filter((d) => d.memory === 'unknown');
+  // Whether two private memories exist at all may itself be unknown.
+  const undecided = dedicated.length < 2 && dedicated.length + unclassified.length >= 2;
+  const candidates = undecided ? [...dedicated, ...unclassified] : dedicated;
+  const common = commonLimits(need, inventory, true);
   const identical = new Set(dedicated.map((d) => `${d.model}/${d.total}`)).size === 1;
   const smallest = Math.min(...dedicated.map((d) => d.available ?? 0));
   const known = dedicated.every((d) => d.available !== undefined);
   const strategies = ['data-parallel', 'model-parallel', 'tensor-parallel', 'pipeline-parallel', 'sharding'];
   return strategies.map((strategy) => {
     const reasons = [];
-    const conditions = ['multi-device-software-not-verified'];
-    if (dedicated.length < 2) reasons.push('fewer-than-two-dedicated-devices');
-    if (vendorsDiffer(dedicated)) reasons.push('different-vendors');
-    if (dedicated.some((d) => !Object.keys(d.runtimes).length)) conditions.push('runtime-unknown');
-    else if (!Object.keys(dedicated[0]?.runtimes ?? {}).some((r) => dedicated.every((d) => d.runtimes[r])))
+    const conditions = ['multi-device-software-not-verified', ...common.conditions];
+    if (unclassified.length) conditions.push('memory-type-unknown');
+    if (candidates.length < 2) reasons.push('fewer-than-two-dedicated-devices');
+    if (vendorsDiffer(candidates)) reasons.push('different-vendors');
+    if (candidates.some((d) => !Object.keys(d.runtimes).length)) conditions.push('runtime-unknown');
+    else if (!Object.keys(candidates[0]?.runtimes ?? {}).some((r) => candidates.every((d) => d.runtimes[r])))
       reasons.push('no-common-runtime');
     if (strategy === 'data-parallel' && !training) reasons.push('training-only');
     if (strategy === 'tensor-parallel' && !identical) reasons.push('needs-identical-devices');
@@ -159,23 +184,48 @@ export function multiDevice(inventory, workload, need, margin) {
     }[strategy];
     const required = Math.ceil(perDevice * (1 + margin));
     const verdict = reasons.length ? 'not-applicable'
-      : !known || !need.complete ? UNKNOWN
-        : required > smallest ? INSUFFICIENT : CONDITIONAL;
-    return { strategy, devices: dedicated.map((d) => d.id), perDeviceBytes: required,
-      smallestAvailableBytes: known ? smallest : null, verdict, reasons, conditions };
+      : common.short.length ? INSUFFICIENT
+        : undecided || !known || !need.complete ? UNKNOWN
+          : required > smallest ? INSUFFICIENT : CONDITIONAL;
+    return { strategy, devices: candidates.map((d) => d.id), perDeviceBytes: required,
+      smallestAvailableBytes: known && !undecided ? smallest : null, verdict, reasons,
+      insufficient: common.short, conditions: [...new Set(conditions)].sort(compare) };
   });
 }
 
 function offload(need, devices, inventory, margin) {
-  const hostFree = value(inventory.memory?.availableBytes);
-  if (need.mode !== 'inference' || !need.complete || hostFree === undefined) return [];
-  return devices.filter((d) => d.kind !== 'cpu' && !d.shared && d.available !== undefined &&
+  const hostFree = possible(value(inventory.memory?.availableBytes), value(inventory.memory?.totalBytes));
+  if (need.mode !== 'inference' || !need.complete || hostFree === undefined ||
+    commonLimits(need, inventory, true).short.length) return [];
+  return devices.filter((d) => d.memory === 'dedicated' && d.available !== undefined &&
     need.device.upper * (1 + margin) > d.available &&
     // The activations must stay on the device; only weights can move out.
     ((need.components.activations?.upper ?? 0) + need.components.runtime.upper) * (1 + margin) <= d.available &&
     need.device.upper * (1 + margin) <= d.available + hostFree - need.host.upper)
     .map((d) => ({ action: 'offload-weights-to-host-memory', targets: [d.id], verdictAfter: CONDITIONAL,
       note: 'much slower; needs framework support that is not verified', applied: false }));
+}
+
+/**
+ * What one device must reserve, for an admission controller (B009-X1, X2). It never borrows another
+ * device's verdict, and reserves nothing itself. A figure that cannot be established is null.
+ */
+export function deviceEstimate(plan, device) {
+  ensure(plan?.kind === 'ufd.resource-plan' && typeof device === 'string', 'invalid-workload', 'plan');
+  const { estimate, safetyMargin } = plan;
+  const storageBytes = estimate.mode !== 'inference' && estimate.storage.datasetBytes === null
+    ? null : estimate.storage.totalBytes;
+  const found = plan.assessments.find((a) => a.target === device);
+  const base = { verdict: found?.verdict ?? UNKNOWN, device, memory: found?.memory ?? null,
+    ramBytes: null, vramBytes: null, storageBytes, seconds: null, cost: null };
+  if (!found || !estimate.complete) return base;
+  const need = found.requiredBytes.upper;
+  const host = Math.ceil(estimate.host.upper * (1 + safetyMargin));
+  // One pool (CPU, shared memory): the larger of the two needs, so weights are not counted twice.
+  if (found.memory === 'host' || found.memory === 'shared')
+    return { ...base, ramBytes: Math.max(need, host), vramBytes: 0 };
+  // Private memory: both are occupied. Unknown memory: both are reserved, the cautious reading.
+  return { ...base, ramBytes: found.memory === 'dedicated' ? host : Math.max(need, host), vramBytes: need };
 }
 
 export function planResources({ inventory, workload, safetyMargin = 0.15 }) {
@@ -192,6 +242,8 @@ export function planResources({ inventory, workload, safetyMargin = 0.15 }) {
     schemaVersion: 1, kind: 'ufd.resource-plan',
     notice: 'Estimates only. Fitting in memory is not guaranteed.',
     verdict: best(assessments),
+    // The best device's. Never apply it to a particular device: use `assessments` or `deviceEstimate`.
+    verdictScope: 'best-device',
     safetyMargin,
     estimate: need,
     assessments,

@@ -1,0 +1,104 @@
+// Non-regression for the DOT-UFD-001 findings on UFD-009, with the audit's own scenarios and their expected outcome.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { deviceEstimate, mergeInventory, planResources } from '../src/resource-planner/index.mjs';
+
+const GiB = 1024 ** 3;
+const gpu = (id, gib = 8, more = {}) => ({ stableId: `gpu:${id}`, model: 'test GPU', vendor: 'NVIDIA',
+  kind: 'gpu', memoryType: 'dedicated', totalBytes: gib * GiB, availableBytes: gib * GiB,
+  runtimes: ['cuda'], precisions: ['fp32'], ...more });
+const source = (observation, name = 'fixture') => ({ source: name, level: 'verified', observation });
+const inventory = (devices, { ram = 64, free = 64, disk = 500 } = {}) => mergeInventory([source({
+  memory: { totalBytes: ram * GiB, availableBytes: free * GiB }, storage: { availableBytes: disk * GiB },
+  software: { torch: '2.0' }, accelerators: devices })]);
+const train = { mode: 'full-training', parameters: 100_000_000, weightPrecision: 'fp32',
+  activationBytesPerSample: 1_000_000, batchSize: 5, datasetBytes: GiB };
+const plan = (inv, workload = train) => planResources({ inventory: inv, workload });
+const ofKind = (result) => result.assessments.filter((a) => a.kind === 'gpu');
+
+test('B009-X1: each device keeps its own verdict and an unknown id borrows none', () => {
+  const result = plan(inventory([gpu(0, 1)]));
+  assert.equal(result.verdict, 'compatible-by-estimate');
+  assert.equal(result.verdictScope, 'best-device');
+  assert.equal(deviceEstimate(result, 'accelerator-0').verdict, 'insufficient');
+  assert.equal(deviceEstimate(result, 'cpu').verdict, 'compatible-by-estimate');
+  assert.deepEqual(deviceEstimate(result, 'accelerator-9'), { verdict: 'unknown', device: 'accelerator-9',
+    memory: null, ramBytes: null, vramBytes: null, storageBytes: result.estimate.storage.totalBytes,
+    seconds: null, cost: null });
+});
+
+test('B009-X2: a CPU reservation covers the CPU need; a shared memory is counted once', () => {
+  const heavy = plan(inventory([]), { ...train, parameters: 500_000_000, activationBytesPerSample: 100_000_000 });
+  const cpu = deviceEstimate(heavy, 'cpu');
+  assert.equal(cpu.ramBytes, heavy.assessments[0].requiredBytes.upper);
+  assert.ok(cpu.ramBytes >= heavy.assessments[0].requiredBytes.lower);
+  assert.equal(cpu.vramBytes, 0);
+  const shared = plan(inventory([gpu(0, 1, { memoryType: 'shared' })]));
+  const one = deviceEstimate(shared, 'accelerator-0');
+  assert.equal(one.vramBytes, 0);
+  assert.equal(one.ramBytes, shared.assessments[1].requiredBytes.upper);
+  const dedicated = deviceEstimate(plan(inventory([gpu(0)])), 'accelerator-0');
+  assert.ok(dedicated.ramBytes > 0 && dedicated.vramBytes > 0);
+  const incomplete = plan(inventory([]), { mode: 'inference', parameters: 1000, weightPrecision: 'fp32' });
+  assert.equal(deviceEstimate(incomplete, 'cpu').ramBytes, null);
+});
+
+test('B009-01: a common shortage applies to every multi-device strategy', () => {
+  for (const [options, missing] of [[{ disk: 0 }, 'storage'], [{ ram: 0, free: 0 }, 'host-memory']]) {
+    const result = plan(inventory([gpu(0), gpu(1)], options));
+    assert.ok(result.multiDevice.every((s) => ['insufficient', 'not-applicable'].includes(s.verdict)), missing);
+    assert.ok(result.multiDevice.every((s) => s.insufficient.includes(missing)));
+  }
+  const unknownDisk = mergeInventory([source({ accelerators: [gpu(0), gpu(1)] })]);
+  assert.ok(plan(unknownDisk).multiDevice.every((s) => s.conditions.includes('free-storage-unknown') &&
+    s.conditions.includes('host-memory-unknown')));
+});
+
+test('B009-02: the proposed accumulation keeps the effective batch exactly', () => {
+  for (let batchSize = 2; batchSize <= 64; batchSize += 1)
+    for (const gradientAccumulation of [1, 3]) {
+      const found = plan(inventory([]), { ...train, batchSize, gradientAccumulation })
+        .recommendations.find((r) => r.action === 'gradient-accumulation');
+      assert.equal(found.changes.batchSize * found.changes.gradientAccumulation, batchSize * gradientAccumulation);
+      assert.ok(found.changes.batchSize < batchSize);
+    }
+});
+
+test('B009-03: an unknown memory type is neither private nor shared', () => {
+  const unknown = { memoryType: undefined };
+  const two = plan(inventory([gpu(0, 8, unknown), gpu(1, 8, unknown)]));
+  assert.ok(ofKind(two).every((a) => a.memory === 'unknown'));
+  for (const s of two.multiDevice.filter((x) => x.verdict !== 'not-applicable')) {
+    assert.equal(s.verdict, 'unknown');
+    assert.ok(s.conditions.includes('memory-type-unknown'));
+    assert.equal(s.smallestAvailableBytes, null);
+  }
+  const shared = plan(inventory([gpu(0, 8, { memoryType: 'shared' }), gpu(1, 8, { memoryType: 'shared' })]));
+  assert.ok(shared.multiDevice.every((s) => s.verdict === 'not-applicable'));
+  const mixed = plan(inventory([gpu(0), gpu(1), gpu(2, 8, unknown)]));
+  const split = mixed.multiDevice.find((s) => s.strategy === 'model-parallel');
+  assert.equal(split.devices.length, 2);
+  assert.ok(split.conditions.includes('memory-type-unknown'));
+});
+
+test('B009-04: free space above the total is unknown and reported, never a low risk', () => {
+  const bad = inventory([gpu(0, 1, { availableBytes: 24 * GiB })], { ram: 8, free: 16 });
+  assert.deepEqual(bad.conflicts.map((c) => [c.field, c.reason]), [
+    ['memory.availableBytes', 'available-exceeds-total'],
+    ['accelerator:test GPU.availableBytes', 'available-exceeds-total']]);
+  const result = plan(bad);
+  for (const a of result.assessments) {
+    assert.equal(a.availableBytes, null);
+    assert.equal(a.risk, 'unknown');
+    assert.ok(a.conditions.includes('contradictory-inventory') || a.verdict === 'insufficient');
+  }
+  // Each source alone is consistent; together they are not.
+  const merged = mergeInventory([source({ storage: { totalBytes: GiB } }, 'a'),
+    source({ storage: { availableBytes: 500 * GiB } }, 'b')]);
+  assert.equal(merged.storage.availableBytes, undefined);
+  assert.equal(merged.conflicts[0].reason, 'available-exceeds-total');
+  // A hand-built inventory is not trusted either.
+  const forged = inventory([gpu(0, 1)]);
+  forged.accelerators[0].availableBytes.value = 24 * GiB;
+  assert.equal(plan(forged).assessments[1].availableBytes, null);
+});

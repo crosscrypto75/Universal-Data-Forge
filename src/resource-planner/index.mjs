@@ -6,4 +6,4 @@ export {
   linuxProvider, nodeProvider,
 } from './providers.mjs';
 export { MODALITIES, MODES, estimateResources } from './estimate.mjs';
-export { VERDICTS, planResources } from './plan.mjs';
+export { VERDICTS, deviceEstimate, planResources } from './plan.mjs';
