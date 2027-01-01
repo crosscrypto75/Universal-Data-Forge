@@ -186,6 +186,10 @@ export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
 
   return {
     provider, select,
+    async inventory() {
+      await provider();
+      return (await observed?.result)?.host ?? null;
+    },
     async requestCancel(run) {
       const profile = await bound(run.compute);
       return rpc(profile, 'cancel', { id: run.remote.attempts.at(-1) }, 1);

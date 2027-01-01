@@ -251,6 +251,14 @@ export function createUfdServer({
         if (url.pathname === '/api/ai/infer') return json(res, 200, await ai.infer(await body(req, 16384)));
         if (url.pathname === '/api/ai/cancel') return json(res, 200, ai.cancel());
       }
+      if (url.pathname === '/api/compute/inventory' && req.method === 'GET')
+        return json(res, 200, await training.resourceAdvice({ providerId: url.searchParams.get('provider') ?? 'local' }));
+      if (url.pathname === '/api/compute/plan' && req.method === 'POST') {
+        const request = await body(req);
+        if (!request.workload || Array.isArray(request.workload) || typeof request.workload !== 'object')
+          throw new InputError('Provide the workload to estimate');
+        return json(res, 200, await training.resourceAdvice(request));
+      }
       if (url.pathname === '/api/compute/providers' && req.method === 'GET')
         return json(res, 200, await training.computeProviders(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/engines' && req.method === 'GET')
@@ -815,7 +823,7 @@ export function createUfdServer({
       }
       json(
         res,
-        e instanceof SyntaxError || e instanceof InputError || e.message === 'unknownTaxon'
+        e instanceof SyntaxError || e instanceof InputError || e.name === 'PlannerError' || e.message === 'unknownTaxon'
           ? 400
           : 500,
         {

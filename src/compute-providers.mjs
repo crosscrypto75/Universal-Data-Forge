@@ -1,5 +1,6 @@
 import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
 import { check } from './dataset-library.mjs';
+import { defaultProviders, deviceEstimate, discover, fromRemoteInventory, planResources } from './resource-planner/index.mjs';
 
 const maxWallSeconds = 3600;
 const local = {
@@ -21,8 +22,34 @@ const catalog = [
 
 export const wallBudgetExceeded = new Error('Compute wall-clock budget exceeded');
 
-export function computeRegistry() {
+export function computeRegistry({ storagePath, engineStatus } = {}) {
+  let localInventory;
   return {
+    async advice({ providerId, workload, safetyMargin }, { approved, remoteInventory }) {
+      let snapshot;
+      if (providerId === 'local') {
+        if (!localInventory || Date.now() - localInventory.at >= 30_000) {
+          const at = Date.now();
+          const value = discover(defaultProviders({ storagePath, engineStatus })).then(({ providers, ...inventory }) => ({ inventory, providers }));
+          localInventory = { at, value };
+        }
+        snapshot = await localInventory.value;
+      } else {
+        check(providerId === 'private-server' && remoteInventory, 'The SSH inventory is unavailable');
+        snapshot = { inventory: fromRemoteInventory(remoteInventory), providers: [] };
+      }
+      const { inventory } = snapshot;
+      const plan = workload ? planResources({ inventory, workload, safetyMargin }) : null;
+      const accelerators = inventory.accelerators.map(({ stableId, poolId, ...facts }) => facts);
+      const { poolId, ...memory } = inventory.memory;
+      const contradictions = inventory.conflicts.map(({ field, deviceId, property, reason }) =>
+        ({ field, deviceId, property, reason }));
+      return { providerId, inventory: { ...inventory, memory, accelerators, conflicts: contradictions },
+        approvedResources: approved, probes: snapshot.providers,
+        plan: plan ? { ...plan, contradictions,
+          devices: plan.assessments.map(({ target }) => ({ ...deviceEstimate(plan, target),
+            usableByComputeManager: target === 'cpu' && approved.some(({ device, engines }) => device === 'cpu' && engines?.length) })) } : null };
+    },
     providers() {
       return catalog.map((provider) => provider === local ? {
         ...provider,

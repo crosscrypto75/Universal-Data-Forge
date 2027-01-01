@@ -186,7 +186,8 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
 
   function append(kind, value) {
     return serialize(async () => {
-      const { entries, anchor, vault, key, publicKey } = await authenticate(false);
+      // A cached tip does not authenticate earlier entries before signing a new statement.
+      const { entries, anchor, vault, key, publicKey } = await authenticate(true);
       const sequence = anchor.sequence + 1;
       const entry = envelope({ ledgerId: anchor.ledgerId, sequence, previous: anchor.hash,
         time: new Date().toISOString(), kind, value }, key, digest(publicKey));

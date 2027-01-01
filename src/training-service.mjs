@@ -109,7 +109,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   const root = join(dataDir, '.ufd-training');
   const history = trainingHistory(ledger, publish);
   const engines = engineRegistry();
-  const compute = computeRegistry();
+  const compute = computeRegistry({ storagePath: dataDir, engineStatus: () => engines.status() });
   const ssh = sshCompute();
   const weights = visionWeights(dataDir, fetchImpl);
   const textBases = languageModels(dataDir);
@@ -191,6 +191,16 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
         }),
       })),
     })) };
+  }
+
+  async function resourceAdvice(input = {}) {
+    const { providerId = 'local', workload, safetyMargin } = input;
+    check(['local', sshProviderId].includes(providerId), 'Choose a supported compute provider');
+    const { providers } = await computeProviders();
+    const approved = providers.find(({ id }) => id === providerId).resources;
+    const remoteInventory = providerId === sshProviderId ? await ssh.inventory() : null;
+    await mkdir(dataDir, { recursive: true });
+    return compute.advice({ providerId, workload, safetyMargin }, { approved, remoteInventory });
   }
 
   async function allocationFor(request, device, stored) {
@@ -675,7 +685,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, resourceAdvice,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

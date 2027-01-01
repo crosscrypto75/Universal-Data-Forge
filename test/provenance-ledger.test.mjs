@@ -76,3 +76,14 @@ test('concurrent vault initialization keeps one identity and a complete anchor',
   assert.equal(independent.publicKey, reopened.publicKey);
   assert.equal(verifyEnvelope(independent.manifest, reopened.publicKey), true);
 });
+
+test('E004-01 a warm history cache cannot authorize a new signature after an earlier entry changes', async (t) => {
+  const { ledger, log } = await fixture(t);
+  await ledger.append('rights', { use: 'train' });
+  await ledger.append('training-state', { status: 'complete' });
+  const first = join(log, '000000000001.json');
+  const forged = JSON.parse(await readFile(first, 'utf8'));
+  forged.body.value.use = 'redistribute';
+  await writeFile(first, canonical(forged) + '\n');
+  await assert.rejects(ledger.append('training-state', { status: 'complete' }), /authentication failed/);
+});

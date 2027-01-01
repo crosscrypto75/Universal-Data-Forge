@@ -9,6 +9,7 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
   const note = el('p');
   note.setAttribute('role', 'status');
   section.append(resources, engines, note, form, jobs);
+  buildResourceAdvice({ section, api, el, button });
 
   const control = (name, node) => {
     const label = el('label', name + ' ');
@@ -588,4 +589,65 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
   };
   update();
   await Promise.all([detect(), refreshRuns()]);
+}
+
+function buildResourceAdvice({ section, api, el, button }) {
+  const pane = el('details');
+  pane.append(el('summary', t('Planifier les ressources', 'Plan compute resources')),
+    el('p', t('Estimations consultatives. Aucune réservation ni garantie physique.',
+      'Advisory estimates. No reservations or physical guarantees.')));
+  const control = (title, input) => {
+    const label = el('label', title + ' '); label.append(input); pane.append(label); return input;
+  };
+  const select = (title, choices) => {
+    const input = control(title, el('select'));
+    for (const [value, name] of choices) input.add(new Option(name, value));
+    return input;
+  };
+  const provider = select(t('Inventaire', 'Inventory'), [['local', t('Local', 'Local')], ['private-server', 'SSH']]);
+  const mode = select(t('Charge', 'Workload'), [['inference', t('Inférence', 'Inference')],
+    ['full-training', t('Entraînement complet', 'Full training')], ['head-training', t('Tête seule', 'Head training')],
+    ['lora', 'LoRA'], ['qlora', 'QLoRA']]);
+  const precision = select(t('Format des poids', 'Weight precision'), ['fp32', 'fp16', 'bf16', 'int8', 'int4'].map((x) => [x, x]));
+  const number = (label, value, min) => {
+    const input = control(label, el('input')); Object.assign(input, { type: 'number', min, step: 1, value }); return input;
+  };
+  const parameters = number(t('Paramètres du modèle', 'Model parameters'), 100000000, 1);
+  const activation = number(t('Activations par exemple (octets, facultatif)', 'Activations per sample (bytes, optional)'), '', 0);
+  const trainable = number(t('Paramètres entraînables (facultatif)', 'Trainable parameters (optional)'), '', 1);
+  const batch = number(t('Taille du lot', 'Batch size'), 1, 1);
+  const result = el('ul'); result.setAttribute('aria-live', 'polite');
+  const size = (n) => n == null ? t('inconnu', 'unknown') : (n / 1024 ** 3).toFixed(2) + ' GiB';
+  const name = (fact) => fact ? fact.value + ' [' + fact.level + ']' : t('inconnu', 'unknown');
+  function show({ inventory, plan }) {
+    const lines = [
+      'CPU · ' + name(inventory.cpu.model),
+      'RAM · ' + size(inventory.memory.totalBytes?.value) + ' / ' + size(inventory.memory.availableBytes?.value) +
+        ' ' + t('disponibles', 'available'),
+      t('Stockage libre ', 'Free storage ') + size(inventory.storage.availableBytes?.value),
+      ...inventory.accelerators.map((gpu) => [gpu.id, name(gpu.model), name(gpu.memoryType),
+        size(gpu.totalBytes?.value), size(gpu.availableBytes?.value)].join(' · ')),
+    ];
+    if (plan) {
+      for (const [index, item] of plan.devices.entries()) {
+        const a = plan.assessments[index];
+        lines.push([item.device, item.verdict, 'RAM ' + size(item.ramBytes), 'VRAM ' + size(item.vramBytes),
+          item.usableByComputeManager ? t('moteur disponible dans UFD', 'engine available in UFD') :
+            t('exécution non validée dans UFD', 'execution unverified in UFD'), ...a.conditions].join(' · '));
+      }
+      for (const entry of plan.recommendations) lines.push(t('Suggestion ', 'Suggestion ') + entry.action + ' · ' + entry.note);
+      lines.push(t('Marge ', 'Margin ') + Math.round(plan.safetyMargin * 100) + '%');
+    }
+    result.replaceChildren(...lines.map((line) => el('li', line)));
+  }
+  button(pane, t('Détecter les ressources', 'Detect resources'), async () =>
+    show(await api('compute/inventory?' + new URLSearchParams({ provider: provider.value }))));
+  button(pane, t('Estimer cette charge', 'Estimate this workload'), async () => {
+    if (![parameters, batch, activation, trainable].every((input) => input.reportValidity()) || !parameters.value || !batch.value) return;
+    show(await api('compute/plan', { providerId: provider.value, workload: { mode: mode.value,
+      parameters: Number(parameters.value), weightPrecision: precision.value, batchSize: Number(batch.value),
+      ...(activation.value ? { activationBytesPerSample: Number(activation.value) } : {}),
+      ...(trainable.value ? { trainableParameters: Number(trainable.value) } : {}) } }));
+  });
+  pane.append(result); section.append(pane);
 }
