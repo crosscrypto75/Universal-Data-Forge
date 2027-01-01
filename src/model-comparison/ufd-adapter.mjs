@@ -1,7 +1,13 @@
 // Translates records UFD already produces. It reads no dataset, reference or prediction.
-import { digest, ensure } from './errors.mjs';
+import { compare, digest, ensure } from './errors.mjs';
+import { LIMITS } from './schema.mjs';
 
 const metric = (value, unit, source = 'measured') => ({ value, unit, source });
+// A set of layer names: order and repeats change nothing. The JSON form keeps names apart.
+function moduleSet(names) {
+  const text = JSON.stringify([...new Set(names)].sort(compare));
+  return text.length <= LIMITS.text ? text : `sha256:${digest(text)}`;
+}
 const fingerprint = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 /** Validation-stage protocol and results from `training.list()` records sharing one split. */
@@ -43,7 +49,7 @@ export function fromUfdTrainingRuns(runs) {
       ...(fingerprint(run.artifact?.sha256) ? { artifactSha256: run.artifact.sha256 } : {}),
       config: Object.fromEntries(Object.entries(config)
         // The adapted layers are part of the recipe.
-        .map(([k, v]) => [k, k === 'targetModules' && Array.isArray(v) ? v.join(',') : v])
+        .map(([k, v]) => [k, k === 'targetModules' && Array.isArray(v) ? moduleSet(v) : v])
         .filter(([, v]) => ['number', 'string', 'boolean'].includes(typeof v))),
       // Library versions can change what the same recipe produces.
       ...(run.runtime ? { conditions: Object.fromEntries(Object.entries(run.runtime)

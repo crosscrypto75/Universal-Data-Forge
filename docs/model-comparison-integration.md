@@ -92,7 +92,7 @@ candidates on per-seed means, needing `max(2, minSeeds)` seeds each (default 3).
 
 - `fromUfdTrainingRuns(training.list())` gives `{ protocol, results }` at validation stage. It carries
   `run.base.sha256` (or `run.pretrained.sha256`) as `baseSha256` and `run.artifact.sha256` as
-  `artifactSha256`.
+  `artifactSha256`. `targetModules` is read as a set (sorted, without repeats; a digest when too long).
 - `fromUfdBlindComparison(await benchmarks.compare(ids))` gives a descriptive final-test input.
 
 ## Obligations of the host

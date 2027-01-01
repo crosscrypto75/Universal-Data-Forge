@@ -134,3 +134,17 @@ test('review: rounding, unseeded repeats and unlisted conditions do not change o
     row('a2', 'A', 2, 0.3, undefined, { conditions: { temperature: 1.5 } })] });
   assert.equal(conditions.candidates.length, 2);
 });
+
+test('cycle 3: the order of targetModules does not split a recipe, a different set does', () => {
+  const runs = (a, b) => compareModels(fromUfdTrainingRuns([
+    language('r1', 'a', 0.2, 1, { config: { seed: 1, targetModules: a } }),
+    language('r2', 'a', 0.4, 2, { config: { seed: 2, targetModules: b } })])).candidates.length;
+  assert.equal(runs(['c_attn', 'c_proj'], ['c_proj', 'c_attn']), 1);
+  assert.equal(runs(['c_attn', 'c_proj'], ['c_proj', 'c_attn', 'c_proj']), 1);
+  assert.equal(runs(['c_attn'], ['c_proj']), 2);
+  assert.equal(runs(['c_attn'], ['c_attn', 'c_proj']), 2);
+  assert.equal(runs(['a,b'], ['a', 'b']), 2);
+  const many = Array.from({ length: 60 }, (_, i) => `layer_${i}`);
+  assert.equal(runs(many, [...many].reverse()), 1);
+  assert.equal(runs(many, many.slice(1)), 2);
+});
