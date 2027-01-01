@@ -58,7 +58,9 @@ An adapter with a fixed target sets `binding {architecture, engine}`: it is part
 and a run reporting another `executed.engine` has its evidence rejected (`engine-mismatch`).
 `ufdTrainingEngine` takes `architecture {id, version?}` (default: the engine's name) and refuses any
 other (`architecture-not-served`). The Training Manager identifies an engine by name; the weights or
-recipe behind a name are not verified. Approvals given to it before this binding must be given again.
+recipe behind a name are not verified. Recovery resubmits only under a current approval and the engine
+of the attempt; a checkpoint is not continued on another binding. `parameterNames` may not map two
+names to one setting (`ambiguous-parameter`). Approvals given to it before this binding must be given again.
 
 `state` is `running`, `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. Submission errors
 carry `retryable` (nothing created, try later), `definite` (refused) or nothing (**outcome unknown**).
@@ -111,8 +113,9 @@ errs towards waiting.
 `fileStore` keeps one JSON document with a checksum, written through a temporary file and a rename,
 under a process lock. A document over `maxBytes` (64 MiB) is refused before publication
 (`store-full`, previous state kept). No experiment is launched above 90 % of it
-(`store-nearly-full`), leaving room to record stops. A store that is nevertheless full refuses every
-change, including the one preceding a stop request: an operator must then act on the engine. The checksum detects damage, not deliberate editing. Single machine only. An
+(`store-nearly-full`) and no campaign is registered or replaced there, leaving room to record stops.
+If the store fills all the same, `tick()` asks the engine to stop every active run without needing a
+write and throws `store-full`; an operator must then make room. The checksum detects damage, not deliberate editing. Single machine only. An
 empty lock file left by a crash needs manual removal (the store then reports `store-locked`). The event
 journal keeps the last 5000 entries per campaign.
 

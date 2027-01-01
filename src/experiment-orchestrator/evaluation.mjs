@@ -120,23 +120,28 @@ export function evaluationApi({ store, engine, authority, ports, clock, permit, 
       for (const attempt of x.attempts) {
         if (attempt.neverRan) continue;
         // A closed attempt carries its own results; an open one shows the current ones.
-        const results = attempt.closed ? attempt.results ?? {} : { runId: x.runId,
-          checkpointSha256: x.checkpointSha256, artifactSha256: x.artifactSha256,
-          validationMetrics: x.evidence === 'validation' ? x.epochs.at(-1)?.metrics : undefined };
+        const current = () => ({ runId: x.runId, checkpointSha256: x.checkpointSha256,
+          artifactSha256: x.artifactSha256,
+          validationMetrics: x.evidence === 'validation' ? x.epochs.at(-1)?.metrics : undefined });
+        // Attempts closed before results were kept: only the latest one's are still known.
+        const latest = attempt === x.attempts.at(-1) && !['queued', 'submitting'].includes(x.state);
+        const results = attempt.results ?? (!attempt.closed || latest ? current() : {});
         // Attempts recorded without a context are not given today's one.
         const context = attempt.context;
         nodes.push({
           id: `${c.id}:${x.id}:${attempt.number}`, type: 'run',
-          framework: { name: engine.id,
-            version: String(attempt.executed?.engineVersion ?? engine.version ?? 'unknown') },
+          framework: { name: context?.engine.id ?? engine.id,
+            version: String(attempt.executed?.engineVersion ?? context?.engine.version ?? engine.version ?? 'unknown') },
           hyperparameters: attempt.executed?.config ?? (attempt.closed ? undefined : x.executed?.config) ?? x.config,
           seeds: [x.seed], startedAt: attempt.startedAt,
           ...(attempt.endedAt ? { finishedAt: attempt.endedAt } : {}),
           status: !attempt.closed ? (x.state === 'unknown' ? 'interrupted' : 'running')
             : ['completed', 'failed', 'cancelled'].includes(attempt.outcome) ? attempt.outcome : 'interrupted',
-          executor: engine.id, hardware: { device: attempt.device },
+          executor: context?.engine.id ?? engine.id, hardware: { device: attempt.device },
           environment: {
-            campaign: c.id, experiment: x.id, planFingerprint: context?.planFingerprint ?? 'unknown',
+            campaign: c.id, experiment: x.id, architecture: x.architecture.id,
+            ...(context?.engine.binding ? { boundEngine: context.engine.binding.engine,
+              boundArchitecture: context.engine.binding.architecture.id } : {}), planFingerprint: context?.planFingerprint ?? 'unknown',
             manifestFingerprint: context?.manifestFingerprint ?? 'unknown',
             approvedBy: context?.approvedBy ?? 'unknown', approvedAt: context?.approvedAt ?? 'unknown',
             seconds: attempt.seconds ?? 'unknown', cost: attempt.cost ?? 'unknown',

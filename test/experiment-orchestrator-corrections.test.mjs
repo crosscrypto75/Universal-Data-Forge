@@ -100,3 +100,73 @@ test('only one validation split is accepted', () => {
   const input = campaign({ planSplits });
   assert.throws(() => checkPlan(input.manifest, input.plan), { code: 'invalid-plan' });
 });
+
+const bound = (name) => ({ architecture: { id: name }, engine: name });
+
+test('review: recovery submits nothing under a stale approval', async () => {
+  const c = await setup({ spec: { seeds: [1] } });
+  c.engine.binding = bound('linear');
+  c.engine.fail('submit');
+  await launch(c);
+  c.engine.binding = bound('other');
+  await c.restart().recover();
+  assert.equal(c.engine.runs.size, 0);
+});
+
+test('review: a checkpoint is not continued under another binding', async () => {
+  const c = await setup({ spec: { seeds: [1] } });
+  c.engine.binding = bound('linear');
+  await launch(c);
+  c.engine.advance(1);
+  await c.orchestrator.tick();
+  await c.orchestrator.suspend(c.id, c.ids[0], alice);
+  await c.orchestrator.tick();
+  await c.orchestrator.pause(c.id, alice);
+  c.engine.binding = bound('other');
+  await c.orchestrator.replacePlan(c.id, { ...c.input, ...alice });
+  await approve(c.orchestrator, c.id);
+  await c.orchestrator.start(c.id);
+  await c.orchestrator.resumeExperiment(c.id, c.ids[0], alice);
+  await c.orchestrator.tick();
+  assert.ok((await c.orchestrator.status(c.id)).blocks.includes('engine-mismatch'));
+  assert.equal([...c.engine.runs.values()][0].state, 'cancelled');
+});
+
+test('review: provenance keeps the launch engine, and older attempts keep their latest results', async () => {
+  const c = await setup({ spec: { seeds: [1] } });
+  await launch(c);
+  await drive(c);
+  const [old] = await runs(c);
+  c.engine.id = 'other-engine';
+  assert.deepEqual((await runs(c))[0], old);
+  await c.store.transaction((s) => {
+    for (const x of Object.values(s.campaigns[c.id].experiments))
+      for (const a of x.attempts) { delete a.results; delete a.context; }
+  });
+  const [legacy] = await runs(c);
+  assert.equal(legacy.environment.artifactSha256, old.environment.artifactSha256);
+  assert.equal(legacy.environment.approvedBy, 'unknown');
+});
+
+test('review: a stale approval is said, and a full store still stops what runs', async () => {
+  const waiting = await setup({ spec: { seeds: [1, 2] } });
+  await launch(waiting);
+  waiting.engine.binding = bound('other');
+  await drive(waiting, 2);
+  assert.equal((await waiting.orchestrator.status(waiting.id)).experiments[1].waiting, 'approval-required');
+
+  const c = await setup({ spec: { seeds: [1] } });
+  await launch(c);
+  const transaction = c.store.transaction;
+  c.store.transaction = async () => { throw Object.assign(new Error('store-full'), { code: 'store-full' }); };
+  await assert.rejects(c.orchestrator.tick(), { code: 'store-full' });
+  assert.equal([...c.engine.runs.values()][0].state, 'cancelled');
+  c.store.transaction = transaction;
+  c.store.maxBytes = 100;
+  await assert.rejects(c.orchestrator.register(campaign({ id: 'campaign-b' })), { code: 'store-full' });
+});
+
+test('review: two planned names never map to one setting', () => {
+  assert.throws(() => ufdTrainingEngine({ client: {}, target: { engine: 'e' },
+    parameterNames: { accumulation: 'accumulation', microSteps: 'accumulation' } }), { code: 'ambiguous-parameter' });
+});

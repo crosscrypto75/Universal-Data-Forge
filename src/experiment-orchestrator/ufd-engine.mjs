@@ -38,6 +38,9 @@ const SETTINGS = ['epochs', 'batchSize', 'learningRate', 'augmentation', 'classB
  * the one named like the engine.
  */
 export function ufdTrainingEngine({ client, target, parameterNames, architecture = { id: target.engine } }) {
+  // Two planned names for one setting would silently keep only one value.
+  const targets = Object.values(parameterNames);
+  ensure(new Set(targets).size === targets.length, 'ambiguous-parameter', 'parameterNames');
   const served = (request) => request.architecture?.id === architecture.id &&
     request.architecture?.version === architecture.version;
   // The Training Manager ignores names it does not know, and the seed comes from the plan.
@@ -113,7 +116,9 @@ export function ufdTrainingEngine({ client, target, parameterNames, architecture
     async stop(runId) {
       await client.post(`training/runs/${encodeURIComponent(runId)}/cancel`, {});
     },
-    async resume(runId) {
+    async resume(runId, { request } = {}) {
+      if (request && !served(request))
+        throw Object.assign(new Error('architecture-not-served'), { definite: true });
       const run = await client.post(`training/runs/${encodeURIComponent(runId)}/resume`, {});
       return { runId: run.id };
     },

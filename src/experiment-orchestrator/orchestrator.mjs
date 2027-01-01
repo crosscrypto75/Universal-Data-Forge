@@ -1,6 +1,6 @@
 // Supervises experiments. Training itself is done by the engine behind the adapter.
 import { randomUUID } from 'node:crypto';
-import { compare, digest, ensure, hex, known } from './core.mjs';
+import { canonical, compare, digest, ensure, hex, known } from './core.mjs';
 import { checkPlan } from './contract.mjs';
 import { ACTIVE, CAMPAIGN, EXPERIMENT, move, OPEN } from './machines.mjs';
 import { elapsedSeconds, limitsOf, overruns, reserve, unknowns, usage } from './budget.mjs';
@@ -131,6 +131,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
       applyPolicy(campaign.experiments, campaign.policy, manifest.budgets);
       log(campaign)({ type: 'registered', planFingerprint: plan.planFingerprint });
       state.campaigns[campaign.id] = campaign;
+      ensure(!store.maxBytes || Buffer.byteLength(JSON.stringify(state)) <= 0.9 * store.maxBytes, 'store-full');
       return campaign.id;
     });
   }
@@ -158,7 +159,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     await permit('replace-plan', actor);
     const { manifest, plan } = checkPlan(m, p);
     await checkSplits(plan, manifest);
-    return change(id, (c) => {
+    return change(id, (c, state) => {
       ensure(manifest.id === c.id && !c.frozen, 'invalid-transition', 'campaign is frozen or differs');
       ensure(!Object.values(c.experiments).some((x) => ACTIVE.includes(x.state)),
         'experiments-active', 'stop or suspend them first');
@@ -170,6 +171,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
       c.experiments = records(plan, c.experiments);
       applyPolicy(c.experiments, c.policy, manifest.budgets);
       log(c)({ type: 'plan-replaced', actor, planFingerprint: plan.planFingerprint });
+      ensure(!store.maxBytes || Buffer.byteLength(JSON.stringify(state)) <= 0.9 * store.maxBytes, 'store-full');
     });
   }
 
@@ -232,6 +234,9 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     splits: c.plan.splits, acceptance: c.manifest.acceptance ?? [],
     engine: { id: engine.id, version: engine.version ?? null, binding: engine.binding ?? null } });
 
+  const sameEngine = (context) => !context || (context.engine.id === engine.id &&
+    canonical(context.engine.binding) === canonical(engine.binding ?? null));
+
   function request(c, x, device) {
     return { experimentId: x.id, campaignId: c.id, architecture: x.architecture, config: x.config,
       seed: x.seed, device, splits: c.plan.splits,
@@ -269,7 +274,11 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     const limits = await capacity();
     const chosen = await store.transaction((state) => {
       const c = find(state, id);
-      if (c.status !== 'running' || c.approval?.digest !== approvalDigest(c) || c.blocks.length) return null;
+      if (c.status !== 'running' || c.blocks.length) return null;
+      if (c.approval?.digest !== approvalDigest(c)) {
+        for (const x of Object.values(c.experiments)) if (x.state === 'queued') x.waiting = 'approval-required';
+        return null;
+      }
       if (store.maxBytes && Buffer.byteLength(JSON.stringify(state)) > 0.9 * store.maxBytes) {
         for (const x of Object.values(c.experiments)) if (x.state === 'queued') x.waiting = 'store-nearly-full';
         return null;
@@ -306,7 +315,8 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         }
         // Recorded before the engine is called: a crash cannot lead to a silent second launch.
         set(c, x, 'submitting', { attempt });
-        return { experimentId: x.id, key, resumeRun, request: request(c, x, result.reservation.device),
+        const foreign = Boolean(resumeRun) && !sameEngine(x.attempts.at(-2)?.context);
+        return { experimentId: x.id, key, resumeRun, foreign, request: request(c, x, result.reservation.device),
           plan: c.plan, manifest: c.manifest };
       }
       return null;
@@ -315,12 +325,13 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     return chosen ? submit(id, chosen) : false;
   }
 
-  async function submit(id, { experimentId, key, resumeRun, request: body, plan, manifest }) {
+  async function submit(id, { experimentId, key, resumeRun, foreign, request: body, plan, manifest }) {
     inFlight.add(key);
     try {
       let outcome;
       // Nothing is sent during these checks, so their failure is never ambiguous.
       try { await checkSplits(plan, manifest); } catch { outcome = { block: 'split-authority' }; }
+      if (!outcome && foreign) outcome = { block: 'engine-mismatch' };
       if (!outcome && !resumeRun) {
         try {
           const valid = await engine.validate?.(body) ?? { ok: true };
@@ -545,13 +556,26 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     });
   }
 
+  // Needs no write: what can no longer be recorded can no longer be supervised, so it is stopped.
+  async function safeStop() {
+    if (!engine.capabilities.stop) return;
+    for (const c of Object.values((await store.read()).campaigns))
+      for (const x of Object.values(c.experiments))
+        if (['running', 'stopping'].includes(x.state) && x.runId) await engine.stop(x.runId).catch(() => {});
+  }
+
   function tick() {
     const run = ticking.then(async () => {
-      for (const id of Object.keys((await store.read()).campaigns).sort(compare)) {
-        await sync(id);
-        await enforce(id);
-        while (await launchOne(id));
-        await settle(id);
+      try {
+        for (const id of Object.keys((await store.read()).campaigns).sort(compare)) {
+          await sync(id);
+          await enforce(id);
+          while (await launchOne(id));
+          await settle(id);
+        }
+      } catch (error) {
+        if (error.code === 'store-full') await safeStop();
+        throw error;
       }
     });
     ticking = run.catch(() => {});
@@ -643,7 +667,8 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         let found = { status: 'unknown' };
         try {
           // Sending again may start a run, so only where a launch is still permitted.
-          if (engine.capabilities.idempotency && c.status === 'running' && !c.blocks.length) {
+          if (engine.capabilities.idempotency && c.status === 'running' && !c.blocks.length &&
+            c.approval?.digest === approvalDigest(c) && sameEngine(attempt.context)) {
             await checkSplits(c.plan, c.manifest);
             const answer = attempt.resumeOf
               ? await engine.resume(attempt.resumeOf, { idempotencyKey: attempt.key, request: body })
