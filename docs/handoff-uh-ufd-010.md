@@ -15,6 +15,10 @@ At the start, `mission/uh-ufd-003-web-ui` was at `645d653` (UFD-007 lineage inte
 uncommitted work on provenance, SSH and the training service. No campaign or search feature was found
 there, and no file added here overlaps.
 
+Codex then committed `04db967` (training provenance and rights history) during this mission. It
+changes no experiment or campaign file, and its provenance loader accepted a `toProvenanceRun` node
+(one-off check). The rest of the planner was not run against that commit.
+
 ## Decisions
 
 - Pure library above the Training Manager; it returns request bodies and never calls it.
