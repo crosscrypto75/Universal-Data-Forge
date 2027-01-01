@@ -57,11 +57,16 @@ Commits `b3ba1db`, `c7291b3`. Dot findings B008-01, 02, 03 corrected; B008-04 an
 applied. Contract changes are in `model-comparison-integration.md`; the sections above predate them.
 Tests: `node --test` 134 passed, 0 failed. Regressions: `test/model-comparison-corrections.test.mjs`.
 
+Third cycle (authorised exceptionally): commit `2759eeb`, `targetModules` read as a set.
+Tests after it: 135 passed, 0 failed.
+
 Residual limits:
 
-- Open, found by counter-review after the second and last allowed cycle: the UFD adapter keeps the
-  order of `targetModules`, so the same list in another order makes two candidates. Suggested fix:
-  sort before joining in `ufd-adapter.mjs`.
+- Open, introduced by the third cycle, found by its counter-review: a protocol that pins
+  `targetModules` in `reproducibility.parameters` in the former form (`c_attn`, or names in another
+  order) no longer matches; the candidate becomes `qualified` and is not ranked without
+  `allowQualified`. The value to write is the sorted JSON array text. The UFD adapter itself sets no
+  such parameter.
 - Unseeded runs that differ on any protocol metric, including a timing, are not ranked.
 - The final-test adapter has no base fingerprint, so it does not aggregate seeds.
 - A selection refuses a hardware ceiling on a metric the protocol does not collect, while the
