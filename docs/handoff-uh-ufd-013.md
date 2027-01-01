@@ -96,3 +96,16 @@ serving again without accounted capacity): the automatic lift of a doubt is remo
 `resources.confirm`, and `resolveUnknown` is refused against a live owner's in-memory model. The older finding that
 `recover()` from a second manager makes a live owner's instance `unknown` is therefore open again, fail-closed.
 Incompatibility: a resource authority without `confirm` is refused at construction.
+
+### Open after the only counter-review of the third cycle; no further cycle
+
+Reproducer: `ufd-worktrees/cor-003/cycle3/counter-review/b.mjs`.
+
+- **Medium, new (K1):** when the recorded pid is alive but its manager is gone (reused pid, manager recreated in
+  one process), `stop` and `resolveUnknown` answer `not-owner` and the lease cannot be freed through the API.
+- **Medium-low (K2):** a second manager's `recover()` leaves a healthy live instance `unknown` until it is stopped.
+- **Medium-low, older (K5):** `sweep` loads a waiting instance and lifts a suspension without a person's order.
+- **Low:** capacity released between the last `confirm` and `engine.infer` (result discarded, K3); `recover()` can
+  rewrite a just-stopped record as `unknown` (K4); one unanswered `confirm` at the end of a load stops it (K6).
+- Not run: a hung `confirm` may make `stop` answer `unknown` until retried; a slow authority delays acceptance.
+- **Integration break:** UFD-014 `inferenceResources` has no `confirm`: this manager refuses it (COR-004).
