@@ -307,7 +307,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
           await save(run);
         },
       });
-      const verifyTransfer = async (id) => {
+      const verifyTransfer = async (id, full = false) => {
         const scope = run.remote.authorization;
         const { datasets } = await workspaceSnapshot();
         check(scope.confirmed && scope.expiresAt > Date.now() && scope.datasetVersion === source.datasetVersion &&
@@ -317,7 +317,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
         const rows = id === undefined ? selected : selected.filter((row) => row.id === id);
         check(rows.length && rows.every((row) => row.partition === 'train' || row.partition === 'validation'),
           'SSH transfer excludes final test data');
-        return rights?.receipt(run.folder, rows, true);
+        return rights?.receipt(run.folder, rows, true, full);
       };
       const result = run.remote
         ? await ssh.run({ ...work(controller.signal), verifyTransfer, shuttingDown: () => closed,
@@ -329,7 +329,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
             attempt.remoteCode = code;
             await save(run);
           }, beforeLaunch: async () => {
-          const current = await verifyTransfer();
+          const current = await verifyTransfer(undefined, true);
           if (run.provenance && current) run.provenance.attempts.at(-1).dispatchRights = current;
           run.remote.dispatched = true;
           await save(run);
@@ -571,6 +571,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
 
   async function publication(id) {
     const run = await get(id);
+    await history?.verifiedReceipt(run);
     check(run.status === 'complete' && run.artifact, 'A completed model is required');
     check(!run.base && !run.pretrained, 'A separate rights verification is required for the base model');
     const source = await splits.trainingSelection(run.folder, engines.adapter(run.engine));
@@ -587,6 +588,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
 
   async function artifact(id, type, epoch) {
     const run = await get(id);
+    if (!running.has(run.status)) await history?.verifiedReceipt(run);
     const adapter = engines.adapter(run.engine);
     let file;
     let expected;

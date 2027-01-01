@@ -29,7 +29,8 @@ export function trainingHistory(ledger, publish) {
     await ledger.append('training-state', { runId: run.id, sha256: digest(run), status: run.status,
       ...(run.provenance ? { bindingSha256: run.provenance.dataset.sha256 } : {}),
       ...(run.checkpoint ? { checkpoint: run.checkpoint } : {}),
-      ...(run.artifact ? { artifact: run.artifact } : {}) });
+      ...(run.artifact ? { artifact: run.artifact } : {}) },
+    { interim: ['running', 'cancelling'].includes(run.status) });
     await promote(pending, join(path, 'run.json'));
   }
   async function promote(from, to) {

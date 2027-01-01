@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { check, sha } from './dataset-library.mjs';
 import { benchmarkProtocol, benchmarkRegistry } from './benchmark-registry.mjs';
 import { comparisonReport, comparisonCsv } from './benchmark-report.mjs';
+import { compareModels, fromUfdBlindComparison, fromUfdTrainingRuns } from './model-comparison/index.mjs';
+import { protectedEvaluationSets } from './blind-vault.mjs';
+import { verifyEnvelope } from './provenance/ledger.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
@@ -12,15 +15,18 @@ async function directory(root) {
   check(stat.isDirectory() && !stat.isSymbolicLink(), 'Invalid benchmark history directory');
 }
 
-export function benchmarkService(dir, evaluation) {
+export function benchmarkService(dir, evaluation, { training, library, ledger } = {}) {
   const root = join(dir, '.ufd-benchmarks');
+  const recipes = join(root, 'recipes');
+  const fingerprint = /^[a-f0-9]{64}$/;
   let active;
   let closed = false;
 
-  async function save(run) {
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    await directory(root);
-    const path = join(root, run.id + '.json');
+  async function save(run, folder = root) {
+    if (folder !== root) await directory(root);
+    await mkdir(folder, { recursive: true, mode: 0o700 });
+    await directory(folder);
+    const path = join(folder, run.id + '.json');
     const temporary = path + '.' + randomUUID() + '.tmp';
     try {
       await writeFile(temporary, JSON.stringify(run, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
@@ -74,6 +80,74 @@ export function benchmarkService(dir, evaluation) {
       new Set(ids).size === ids.length && ids.every((id) => typeof id === 'string' && uuid.test(id)),
     'Select 2 to 8 distinct completed evaluations');
     return comparisonReport(await Promise.all(ids.map((id) => evaluation.get(id))));
+  }
+
+  async function recipeOptions() {
+    const runs = (await training.list()).filter((run) => run.status === 'complete' && run.artifact && run.provenance);
+    const files = await (async () => { await directory(root); await directory(recipes);
+      return readdir(recipes, { withFileTypes: true }); })().catch((e) => {
+      if (e.code !== 'ENOENT') throw e;
+      return [];
+    });
+    return { runs: runs.map(({ id, folder, engine, config, splitId, artifact, finishedAt }) =>
+      ({ id, folder, engine, seed: config.seed, splitId, sha256: artifact.sha256, finishedAt })),
+    reports: files.filter((file) => file.isFile() && file.name.endsWith('.json'))
+      .map((file) => file.name.slice(0, -5)).filter((id) => fingerprint.test(id)).sort() };
+  }
+
+  async function compareRecipes(input) {
+    check(input && Object.keys(input).every((key) => ['ids', 'acceptance', 'hardware', 'criteria'].includes(key)) &&
+      Array.isArray(input.ids) && input.ids.length >= 2 && input.ids.length <= 16 &&
+      new Set(input.ids).size === input.ids.length && input.ids.every((id) => typeof id === 'string' && uuid.test(id)),
+    'Select 2 to 16 distinct signed training runs');
+    const runs = [];
+    const receipts = [];
+    for (const id of [...input.ids].sort()) {
+      const { run, receipt, dataset } = await training.provenanceRun(id);
+      check(run.status === 'complete' && run.artifact && run.provenance && receipt && dataset === 'matching-locked-manifest',
+        'Recipe comparison requires an authenticated training run and an unchanged validation partition');
+      await training.artifact(id, 'model');
+      runs.push(run);
+      receipts.push({ id, ...receipt, artifactSha256: run.artifact.sha256 });
+    }
+    const { protocol, results } = fromUfdTrainingRuns(runs);
+    check(results.every((row) => row.evaluationSha256 === protocol.evaluationSha256 && row.protocol.id === protocol.id),
+      'Choose runs with the same verified validation partition and modality');
+    check(new Set(runs.map(({ base }) => Boolean(base))).size === 1, 'Incompatible validation modalities');
+    if (input.acceptance !== undefined) protocol.acceptance = input.acceptance;
+    if (input.hardware !== undefined) protocol.hardware = input.hardware;
+    const lockedEvaluationSets = (await protectedEvaluationSets(library)).map(({ digest }) => digest).filter(Boolean);
+    const report = compareModels({ protocol, results, lockedEvaluationSets,
+      ...(input.criteria === undefined ? {} : { selection: { criteria: input.criteria } }) });
+    const id = sha(JSON.stringify({ reportId: report.reportId, receipts }));
+    const value = { id, report, receipts };
+    const { manifest } = await ledger.signedManifest(value);
+    await mkdir(root, { recursive: true, mode: 0o700 });
+    await save({ id, manifest }, recipes);
+    return value;
+  }
+
+  async function recipeReport(id) {
+    check(fingerprint.test(id), 'Invalid comparison identifier');
+    const path = join(recipes, id + '.json');
+    const stat = await (async () => { await directory(root); await directory(recipes); return lstat(path); })()
+      .catch((error) => { if (error.code !== 'ENOENT') throw error; });
+    check(stat, 'Unknown comparison report');
+    check(stat.isFile() && !stat.isSymbolicLink() && stat.size <= 32 * 1024 ** 2, 'Invalid comparison history');
+    const { manifest } = JSON.parse(await readFile(path, 'utf8'));
+    const { publicKey } = await ledger.snapshot({ full: true });
+    check(verifyEnvelope(manifest, publicKey) && manifest.body.value?.id === id, 'Comparison history authentication failed');
+    return manifest.body.value;
+  }
+
+  async function describeFinal(ids) {
+    const existing = await compare(ids);
+    const sealed = await protectedEvaluationSets(library);
+    check(sealed.some(({ digest, id, version }) => digest === existing.dataset.referenceSha256 &&
+      id === existing.dataset.splitId && version === existing.dataset.version),
+    'The protected evaluation identity is unavailable');
+    const input = fromUfdBlindComparison(existing);
+    return compareModels({ ...input, lockedEvaluationSets: sealed.map(({ digest }) => digest).filter(Boolean) });
   }
 
   async function exportReport(ids, format) {
@@ -158,5 +232,5 @@ export function benchmarkService(dir, evaluation) {
     }
   }
 
-  return { registry: benchmarkRegistry, start, list, get, compare, exportReport, shutdown() { closed = true; } };
+  return { registry: benchmarkRegistry, start, list, get, compare, exportReport, recipeOptions, compareRecipes, recipeReport, describeFinal, shutdown() { closed = true; } };
 }

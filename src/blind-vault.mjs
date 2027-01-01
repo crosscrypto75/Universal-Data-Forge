@@ -15,6 +15,20 @@ export function blindSeal(plan, keys) {
   return sha(JSON.stringify(['ufd-reference-v1', plan.id, plan.version, plan.lockedAt, rows, stable(keys)]));
 }
 
+// The benchmark receives only opaque identities. Reference rows stay in the vault.
+export async function protectedEvaluationSets(library) {
+  const state = await library.state();
+  const result = [];
+  for (const plan of Object.values(state.splits).filter((entry) => entry.lockedAt)) {
+    const keys = state.answerKeys?.[plan.id];
+    if (!Array.isArray(keys)) continue;
+    const digest = blindSeal(plan, keys);
+    check(!plan.blindSeal || digest === plan.blindSeal, 'A locked final-test reference has changed');
+    result.push({ id: plan.id, version: plan.version, digest });
+  }
+  return result;
+}
+
 export function isSealedDigest(state, value) {
   return typeof value === 'string' && Object.values(state.splits).some((plan) =>
     plan.lockedAt && plan.rows.some((row) => row.partition === 'test' && row.sha256 === value));

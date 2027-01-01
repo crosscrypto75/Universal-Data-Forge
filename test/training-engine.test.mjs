@@ -75,7 +75,8 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
     return body;
   }
   async function until(id, predicate) {
-    for (let i = 0; i < 900; i++) {
+    // Use the existing test deadline, independent of how quickly Windows serves polls.
+    while (!t.signal.aborted) {
       const run = await call('training/runs/' + id);
       if (predicate(run)) return run;
       if (['failed', 'complete', 'cancelled'].includes(run.status)) throw new Error(JSON.stringify(run));
@@ -274,6 +275,15 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
     config: { ...baseInput.config, epochs: 6, seed: 112, learningRate: 0.012 } }, 202);
   const anotherModel = await until(another.id, (run) => run.status === 'complete');
   assert.notEqual(anotherModel.artifact.sha256, complete.artifact.sha256);
+  const recipeInput = { ids: [created.id, another.id], acceptance: [{ metric: 'accuracy', min: 0.5 }],
+    hardware: { maxModelBytes: 1 }, criteria: [{ metric: 'accuracy', weight: 1 }] };
+  const recipes = await call('benchmarks/recipes', recipeInput);
+  assert.equal(recipes.report.protocol.stage, 'validation');
+  assert.equal(recipes.report.candidates.length, 2);
+  assert.ok(recipes.report.hardwareCompatibility.every((row) => row.status === 'incompatible'));
+  assert.ok(recipes.report.acceptance.every((row) => row.status === 'met'));
+  assert.equal(recipes.receipts.length, 2);
+  await call('benchmarks/recipes', { ...recipeInput, stage: 'final-test' }, 400);
   const registry = await call('benchmarks/registry');
   assert.deepEqual(registry.protocols.filter((item) => item.available).map((item) => item.id), ['image-classification/v1']);
   assert.deepEqual(registry.judges.filter((item) => item.available).map((item) => item.id), ['deterministic']);
@@ -298,6 +308,13 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   assert.equal(finished.status, 'complete', JSON.stringify(finished));
   const report = await call('benchmarks/compare', { ids: finished.evaluations });
   assert.equal(report.dataset.count, 2);
+  const descriptive = await call('benchmarks/describe-final', { ids: finished.evaluations });
+  assert.equal(descriptive.protocol.stage, 'final-test');
+  assert.equal(descriptive.selection, null);
+  assert.equal(descriptive.promotion, null);
+  assert.deepEqual(descriptive.comparisons, []);
+  assert.ok(!JSON.stringify(descriptive).includes('withheld'));
+  await call('benchmarks/describe-final', { ids: finished.evaluations, criteria: recipeInput.criteria }, 400);
   assert.equal(report.comparability.quality, 'matched');
   assert.equal(report.comparability.timing, 'matched-recorded-conditions');
   assert.deepEqual(report.results.map((row) => row.model.config.epochs), [24, 6]);
@@ -330,6 +347,7 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   await open();
   assert.deepEqual((await call('benchmarks/runs')).find((item) => item.id === batch.id), finished);
   assert.deepEqual(await call('benchmarks/compare', { ids: finished.evaluations }), report);
+  assert.deepEqual(await call('benchmarks/recipes/' + recipes.id), recipes);
   const resultPath = join(dir, '.ufd-evaluation', finished.evaluations[0] + '.json');
   const saved = JSON.parse(await readFile(resultPath, 'utf8'));
   saved.metrics.accuracy = 0;

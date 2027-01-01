@@ -163,17 +163,28 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
     const stored = (await readdir(root)).filter((name) => /^\d+\.json$/.test(name)).sort();
     check(stored.length === sequence, 'The provenance history was truncated or extended without approval');
     const entries = [];
+    const fingerprints = [];
+    const known = store.cached?.anchor.ledgerId === ledgerId && store.cached.publicKey === vault.publicKey
+      ? store.cached.fingerprints : [];
     let previous = empty;
-    for (let i = 0; i < stored.length; i++) {
-      check(stored[i] === entryName(i + 1), 'A provenance history entry is missing or substituted');
-      const entry = await read(join(root, stored[i]));
-      check(entry && verifyEnvelope(entry, vault.publicKey) && entry.body?.ledgerId === ledgerId &&
-        entry.body.sequence === i + 1 && entry.body.previous === previous, 'Provenance history authentication failed');
-      previous = digest(entry);
-      entries.push(entry);
+    // Bounded parallel reads still check the current bytes of every committed entry.
+    for (let offset = 0; offset < stored.length; offset += 16) {
+      const batch = stored.slice(offset, offset + 16);
+      const values = await Promise.all(batch.map((name) => read(join(root, name))));
+      for (const [index, entry] of values.entries()) {
+        const i = offset + index;
+        check(batch[index] === entryName(i + 1), 'A provenance history entry is missing or substituted');
+        const observed = entry ? digest(entry) : null;
+        check(entry && (observed === known[i] || verifyEnvelope(entry, vault.publicKey)) &&
+          entry.body?.ledgerId === ledgerId && entry.body.sequence === i + 1 && entry.body.previous === previous,
+        'Provenance history authentication failed');
+        fingerprints.push(observed);
+        previous = observed;
+        entries.push(entry);
+      }
     }
     check(previous === hash, 'Provenance history differs from the trusted head');
-    store.cached = { entries, anchor: vault.anchor, publicKey: vault.publicKey };
+    store.cached = { entries, fingerprints, anchor: vault.anchor, publicKey: vault.publicKey };
     return { ...store.cached, vault, key };
   }
 
@@ -184,10 +195,11 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
     });
   }
 
-  function append(kind, value) {
+  function append(kind, value, { interim = false } = {}) {
     return serialize(async () => {
-      // A cached tip does not authenticate earlier entries before signing a new statement.
-      const { entries, anchor, vault, key, publicKey } = await authenticate(true);
+      // Interim progress has no authorization effect. Receipts and terminal statements read the whole ledger.
+      const progress = interim && kind === 'training-state' && ['running', 'cancelling'].includes(value.status);
+      const { entries, fingerprints, anchor, vault, key, publicKey } = await authenticate(!progress);
       const sequence = anchor.sequence + 1;
       const entry = envelope({ ledgerId: anchor.ledgerId, sequence, previous: anchor.hash,
         time: new Date().toISOString(), kind, value }, key, digest(publicKey));
@@ -195,7 +207,7 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
       await write(pending, entry);
       await write(vaultPath, { ...vault, anchor: next });
       await rename(pending, join(root, entryName(sequence)));
-      store.cached = { entries: [...entries, entry], anchor: next, publicKey };
+      store.cached = { entries: [...entries, entry], fingerprints: [...fingerprints, next.hash], anchor: next, publicKey };
       return structuredClone(entry);
     });
   }

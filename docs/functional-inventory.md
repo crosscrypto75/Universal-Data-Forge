@@ -236,3 +236,10 @@ Declared provenance and licenses remain unverified. Existing annotations and sha
 | Dataset versions | The training binding is documented for UH-UFD-004 |
 
 See the [provenance and trust storage contract](provenance-integration.md). The training manifest contains no final-test records or answer key.
+
+## Advisory Compute Manager and recipe comparison (009 and 008)
+
+- Training can detect local hardware, inspect declared SSH resources, and estimate requirements per device for training or inference. Inventory distinguishes derived estimates, observed availability and existing executable UFD resources. A dedicated memory label requires separate verified pool evidence for an unconditional estimate. See the [resource planner contract](resource-planner-integration.md).
+- Comparison can group authenticated training recipes on validation data, apply scientific or hardware criteria independently and reopen signed reports. Final-test reporting remains descriptive. See the [comparison contract](model-comparison-integration.md).
+- UFD-010 consumes the per-device estimate from the corresponding snapshot. UFD-011 orchestrates using that contract. UFD-014 controls transactional reservations, and UFD-015 applies execution and isolation limits. None of these future stages is enabled by these changes.
+- UFD-012 and UFD-013 retain the existing [UFD-006 rights contract](rights-integration.md) and [UFD-007 provenance contract](provenance-integration.md), including stable model revisions and verified artifact fingerprints. A benchmark rank supplies neither permission nor promotion.

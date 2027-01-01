@@ -31,6 +31,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   detail.append(el('p', registry.judges.map((judge) => judges[judge.id] + ' · ' +
     (judge.available ? t('Disponible', 'Available') : unavailable)).join(' / ')));
   section.append(detail);
+  buildRecipeComparison({ section, api, el, button });
 
   const form = el('form');
   const protocol = el('select'), folder = el('select');
@@ -75,7 +76,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
     const selected = checked();
     submit.disabled = busy || runs.some((run) => run.status === 'running') || !acknowledgement.checked ||
       selected.length < 2 || selected.length > 8 || new Set(selected.map((row) => row.sha256)).size !== selected.length;
-    compareButton.disabled = resultSelection.size < 2 || resultSelection.size > 8;
+    compareButton.disabled = describeButton.disabled = resultSelection.size < 2 || resultSelection.size > 8;
     jsonButton.disabled = csvButton.disabled = !compared;
   }
   folder.onchange = () => {
@@ -98,6 +99,10 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   protocol.onchange = folder.onchange;
   acknowledgement.onchange = selectionChanged;
 
+  const describeButton = button(controls, t('Décrire le test final', 'Describe final test'), async () => {
+    const data = await api('benchmarks/describe-final', { ids: [...resultSelection] });
+    reportView.replaceChildren(renderModelComparison(data, el));
+  }, true);
   const compareButton = button(controls, t('Comparer les résultats', 'Compare results'), async () => {
     const ids = [...resultSelection];
     const next = await api('benchmarks/compare', { ids });
@@ -297,4 +302,92 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   };
   folder.onchange();
   await refresh();
+}
+
+function renderModelComparison(report, el) {
+  const view = el('section');
+  const final = report.protocol.stage === 'final-test';
+  view.append(el('h3', final ? t('Test final · descriptif', 'Final test · descriptive') :
+    t('Comparaison de recettes · validation', 'Recipe comparison · validation')));
+  view.append(el('p', report.protocol.id + ' · ' + report.reportId.slice(0, 12)));
+  const rows = el('ul');
+  for (const candidate of report.candidates) {
+    const placement = report.selection?.ranking.findIndex((row) => row.id === candidate.id) ?? -1;
+    const scientific = report.acceptance?.find((row) => row.id === candidate.id)?.status;
+    const compatible = report.hardwareCompatibility?.find((row) => row.id === candidate.id)?.status;
+    const blockers = report.promotion?.find((row) => row.id === candidate.id)?.blockers ?? [];
+    const measured = Object.entries(candidate.metrics).map(([key, value]) =>
+      key + ' ' + (value.statistics?.mean?.toPrecision(4) ?? t('indisponible', 'unavailable')));
+    rows.append(el('li', [candidate.model.id, candidate.id.slice(0, 12),
+      candidate.distinctSeeds + ' ' + t('graines', 'seeds'), ...measured,
+      placement >= 0 ? t('Rang exploratoire ', 'Exploratory rank ') + (placement + 1) : '',
+      scientific ? t('Critère scientifique ', 'Scientific criterion ') + scientific : '',
+      compatible ? t('Compatibilité matérielle ', 'Hardware compatibility ') + compatible : '',
+      ...candidate.qualifications, ...blockers].filter(Boolean).join(' · ')));
+  }
+  for (const run of report.runs.filter((item) => item.status !== 'comparable'))
+    rows.append(el('li', [run.id, run.status, ...run.reasons].join(' · ')));
+  for (const entry of report.selection?.excluded ?? [])
+    rows.append(el('li', [entry.id, t('Hors classement', 'Outside ranking'), ...(entry.violated ?? [])].join(' · ')));
+  view.append(rows);
+  if (!final) view.append(el('p', t('Le classement exploratoire requiert une décision humaine.',
+    'Exploratory ranking requires a human decision.')));
+  return view;
+}
+
+function buildRecipeComparison({ section, api, el, button }) {
+  const pane = el('details');
+  pane.append(el('summary', t('Comparer les recettes sur validation', 'Compare validation recipes')));
+  const list = el('fieldset');
+  const output = el('section'); output.setAttribute('aria-live', 'polite');
+  const history = el('select'); history.setAttribute('aria-label', t('Rapport enregistré', 'Saved report'));
+  const field = (title, input) => {
+    const label = el('label', title + ' '); label.append(input); pane.append(label); return input;
+  };
+  const metric = field(t('Métrique scientifique', 'Scientific metric'), el('select'));
+  for (const [value, label] of [['accuracy', t('Exactitude', 'Accuracy')],
+      ['token_accuracy', t('Exactitude des tokens', 'Token accuracy')]]) metric.add(new Option(label, value));
+  const minimum = field(t('Minimum scientifique (0–1, facultatif)', 'Scientific minimum (0–1, optional)'), el('input'));
+  Object.assign(minimum, { type: 'number', min: 0, max: 1, step: 'any' });
+  const modelLimit = field(t('Taille maximale du modèle (Mio, facultatif)', 'Maximum model size (MiB, optional)'), el('input'));
+  Object.assign(modelLimit, { type: 'number', min: 0, step: 'any' });
+  const rank = field(t('Afficher le classement exploratoire', 'Show exploratory ranking'), el('input')); rank.type = 'checkbox';
+  let options = [];
+  const checked = () => [...list.querySelectorAll('input:checked')].map(({ value }) => value);
+  const update = () => { compare.disabled = checked().length < 2 || checked().length > 16; };
+  function addReport(id) {
+    if (![...history.options].some((option) => option.value === id)) history.add(new Option(id.slice(0, 12), id));
+  }
+  async function load() {
+    const data = await api('benchmarks/recipes');
+    const selected = new Set(checked());
+    options = data.runs;
+    list.replaceChildren(el('legend', t('Entraînements authentifiés (2 à 16)', 'Authenticated runs (2 to 16)')));
+    for (const row of options) {
+      const label = el('label', [row.folder, row.engine, row.seed, row.sha256.slice(0, 10)].join(' · '));
+      const box = el('input'); Object.assign(box, { type: 'checkbox', value: row.id, checked: selected.has(row.id) });
+      box.onchange = update; label.prepend(box); list.append(label, el('br'));
+    }
+    for (const id of data.reports) addReport(id);
+    update();
+  }
+  pane.append(list);
+  button(pane, t('Charger les entraînements', 'Load training runs'), load);
+  const compare = button(pane, t('Comparer sur validation', 'Compare on validation'), async () => {
+    if (!minimum.reportValidity() || !modelLimit.reportValidity()) return;
+    const result = await api('benchmarks/recipes', { ids: checked(),
+      ...(minimum.value ? { acceptance: [{ metric: metric.value, min: Number(minimum.value) }] } : {}),
+      ...(modelLimit.value ? { hardware: { maxModelBytes: Math.floor(Number(modelLimit.value) * 1024 ** 2) } } : {}),
+      ...(rank.checked ? { criteria: [{ metric: metric.value, weight: 1 }] } : {}) });
+    addReport(result.id); history.value = result.id; reopen.disabled = false;
+    output.replaceChildren(renderModelComparison(result.report, el));
+  }, true);
+  history.add(new Option(t('Choisir un rapport', 'Choose a report'), ''));
+  pane.append(history);
+  const reopen = button(pane, t('Ouvrir le rapport', 'Open report'), async () => {
+    const result = await api('benchmarks/recipes/' + history.value);
+    output.replaceChildren(renderModelComparison(result.report, el));
+  }, true);
+  history.onchange = () => { reopen.disabled = !history.value; };
+  pane.append(output); section.append(pane);
 }

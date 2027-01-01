@@ -107,7 +107,7 @@ export function createUfdServer({
     splits = splitService(library, rights),
     training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot, rights, provenance),
     evaluation = blindEvaluation(dataDir, library, training, rights),
-    benchmarks = benchmarkService(dataDir, evaluation),
+    benchmarks = benchmarkService(dataDir, evaluation, { training, library, ledger: provenance }),
     ai = aiConnections(dataDir),
     jobs = new Map(),
     searches = new Map(),
@@ -210,6 +210,18 @@ export function createUfdServer({
       if (url.pathname === '/api/workspace' && ['GET', 'POST'].includes(req.method)) {
         if (req.method === 'POST') await catalog.command(await body(req));
         return json(res, 200, { ...(await catalog.snapshot()), types: descriptors });
+      }
+      if (url.pathname === '/api/benchmarks/recipes') {
+        if (req.method === 'GET') return json(res, 200, await benchmarks.recipeOptions());
+        if (req.method === 'POST') return json(res, 200, await benchmarks.compareRecipes(await body(req)));
+      }
+      const recipeReport = /^\/api\/benchmarks\/recipes\/([a-f0-9]{64})$/.exec(url.pathname);
+      if (recipeReport && req.method === 'GET') return json(res, 200, await benchmarks.recipeReport(recipeReport[1]));
+      if (url.pathname === '/api/benchmarks/describe-final' && req.method === 'POST') {
+        const input = await body(req);
+        if (!input || Object.keys(input).length !== 1 || !Object.hasOwn(input, 'ids'))
+          throw new InputError('The final test is descriptive only');
+        return json(res, 200, await benchmarks.describeFinal(input.ids));
       }
       if (url.pathname === '/api/benchmarks/registry' && req.method === 'GET')
         return json(res, 200, await benchmarks.registry());
@@ -823,7 +835,7 @@ export function createUfdServer({
       }
       json(
         res,
-        e instanceof SyntaxError || e instanceof InputError || e.name === 'PlannerError' || e.message === 'unknownTaxon'
+        e instanceof SyntaxError || e instanceof InputError || ['PlannerError', 'ComparisonError'].includes(e.name) || e.message === 'unknownTaxon'
           ? 400
           : 500,
         {
