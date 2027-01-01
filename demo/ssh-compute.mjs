@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
+import { verifyEnvelope } from '../src/provenance/ledger.mjs';
 import { createUfdServer } from '../src/web-app.mjs';
 
 const original = JSON.parse(await readFile(process.env.UFD_SSH_PROFILE, 'utf8'));
@@ -31,7 +32,7 @@ const port = proxy.address().port;
 await writeFile(knownHosts, matches[0].replace(/^\S+/, '[127.0.0.1]:' + port) + '\n');
 process.env.UFD_SSH_PROFILE = join(root, 'profile.json');
 await writeFile(process.env.UFD_SSH_PROFILE, JSON.stringify({ ...original, port, knownHostsFile: knownHosts }));
-const app = createUfdServer({ dataDir: root });
+const app = createUfdServer({ dataDir: root, provenanceTrustDir: join(root, 'fixture-trust') });
 await new Promise((ok) => app.listen(0, '127.0.0.1', ok));
 const endpoint = 'http://127.0.0.1:' + app.address().port + '/api/';
 async function api(path, payload, status = 200) {
@@ -125,11 +126,19 @@ async function runDemo() {
   await api('training/runs/' + final.id + '/cleanup-remote', { confirmed: false }, 400);
   const cleaned = await api('training/runs/' + final.id + '/cleanup-remote', { confirmed: true });
   assert.ok(cleaned.remote.cleanedAt);
+  const { manifest, publicKey } = await api('training/runs/' + final.id + '/provenance');
+  assert.ok(verifyEnvelope(manifest, publicKey));
+  const audit = manifest.body.value;
+  assert.equal(audit.lineage.attempts.length, 1);
+  assert.match(audit.lineage.attempts[0].remoteCode.sourceSha256, /^[a-f0-9]{64}$/);
+  assert.match(audit.lineage.attempts[0].dispatchRights.sha256, /^[a-f0-9]{64}$/);
+  assert.deepEqual(audit.lineage.dataset.partitions.map(({ partition }) => partition), ['train', 'validation']);
+  assert.ok(reference.every(({ digest }) => !JSON.stringify(audit).includes(digest)));
   const models = await api('evaluation/models');
   assert.ok(models.some((model) => model.id === final.id));
   console.log(JSON.stringify({ root, run: final.id, epochs: final.completedEpoch,
     accuracy: final.metrics.at(-1).validation.accuracy, artifact: final.artifact.sha256,
-    attempts: final.remote.attempts.length, cleaned: cleaned.remote.cleanedAt }));
+    attempts: final.remote.attempts.length, signedProvenance: true, cleaned: cleaned.remote.cleanedAt }));
 }
 
 try { await runDemo(); }

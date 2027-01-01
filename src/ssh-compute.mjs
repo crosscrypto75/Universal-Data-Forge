@@ -134,7 +134,8 @@ export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
           const profile = await find();
           if (!profile) return { status: 'unconfigured' };
           const host = await rpc(profile, 'probe', {}, 1);
-          check(host.protocol === sshProtocol && host.topology === 'single-host', 'Unsupported remote protocol');
+          check(host.protocol === sshProtocol && host.topology === 'single-host' &&
+            /^[a-f0-9]{64}$/.test(host.code?.sourceSha256), 'Unsupported remote protocol or missing source fingerprint');
           return { status: 'reachable', host, binding: profile.binding };
         } catch { return { status: 'unavailable' }; }
       })() };
@@ -189,7 +190,7 @@ export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
       const profile = await bound(run.compute);
       return rpc(profile, 'cancel', { id: run.remote.attempts.at(-1) }, 1);
     },
-    async run({ run, samples, checkpoint, onCheckpoint, onProgress, signal, shuttingDown, beforeLaunch, verifyTransfer }) {
+    async run({ run, samples, checkpoint, onCheckpoint, onProgress, signal, shuttingDown, beforeLaunch, verifyTransfer, observeRemoteCode }) {
       const profile = await bound(run.compute);
       const id = run.remote.attempts.at(-1);
       const call = (op, data, beforeAttempt) => rpc(profile, op, { id, ...data }, 3, beforeAttempt);
@@ -201,6 +202,13 @@ export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
       };
       const host = await rpc(profile, 'probe');
       check(host.protocol === sshProtocol, 'Update the remote UFD agent before using this SSH provider');
+      const remoteCode = host.code;
+      if (observeRemoteCode) {
+        check(remoteCode && /^[a-f0-9]{64}$/.test(remoteCode.sourceSha256), 'The SSH worker code fingerprint is unavailable');
+        await observeRemoteCode({ sourceSha256: remoteCode.sourceSha256,
+          ...(/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(remoteCode.commit) ? { commit: remoteCode.commit } : {}),
+          ...(typeof remoteCode.dirty === 'boolean' ? { dirty: remoteCode.dirty } : {}) });
+      }
       let status = await call('status');
       const interrupt = async () => {
         if (shuttingDown()) throw new UnknownRemoteState('SSH job retained for reconnection after shutdown');
@@ -214,6 +222,7 @@ export function sshCompute({ exchangePacket = exchange, profileForHost } = {}) {
           config: run.config, checkpoint: checkpoint ? { epoch: checkpoint.epoch, weights: checkpoint.weights } : null,
           maxBytes: run.remote.authorization.maxBytes, maxWallSeconds: run.compute.maxWallSeconds,
           authorizedUntil: run.remote.authorization.expiresAt,
+          ...(remoteCode?.sourceSha256 ? { codeSha256: remoteCode.sourceSha256 } : {}),
         } }, authorize());
       }
       if (status.status === 'staging' && !signal.aborted && !run.remote.cancelPending) {

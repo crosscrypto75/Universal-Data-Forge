@@ -13,6 +13,8 @@ import { sshLimits } from './ssh-compute-agent.mjs';
 import { protocol as cpuBlindProtocol } from './blind-inference.mjs';
 import { visionProtocol, visionAbstentionProtocol } from './vision-blind.mjs';
 import { languageModels } from './language-models.mjs';
+import { codeState } from './provenance/code-state.mjs';
+import { datasetBinding, trainingHistory } from './provenance/run-manifest.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const artifactProtocols = [cpuBlindProtocol, visionProtocol, visionAbstentionProtocol];
@@ -103,8 +105,9 @@ function checkedClasses(source, selected, adapter, config) {
   return { classes: chosen.map(({ name }) => name), counts, total };
 }
 
-export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, rights) {
+export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, rights, ledger) {
   const root = join(dataDir, '.ufd-training');
+  const history = trainingHistory(ledger, publish);
   const engines = engineRegistry();
   const compute = computeRegistry();
   const ssh = sshCompute();
@@ -128,7 +131,8 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     const copied = structuredClone(run);
     const task = stateWrites.then(async () => {
       const path = await storage(copied.id);
-      await publish(join(path, 'run.json'), copied);
+      if (history) await history.save(path, copied);
+      else await publish(join(path, 'run.json'), copied);
     });
     stateWrites = task.catch(() => {});
     await task;
@@ -137,7 +141,8 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   async function get(id) {
     if (active?.run.id === id) return structuredClone(active.run);
     const path = await storage(id);
-    const stored = JSON.parse(await trustedRead(join(path, 'run.json'), 1024 ** 2));
+    const read = async (file) => JSON.parse(await trustedRead(file, 1024 ** 2));
+    const stored = history ? await history.load(path, id, read) : await read(join(path, 'run.json'));
     if (running.has(stored.status)) {
       stored.status = 'interrupted';
       stored.progress = null;
@@ -150,12 +155,15 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   async function list() {
     const entries = await missing(async () => { await directory(root); return readdir(root, { withFileTypes: true }); });
     const runs = [];
+    const signed = await history?.ids();
     for (const entry of entries ?? []) {
       if (entry.isDirectory() && uuid.test(entry.name)) {
         const run = await missing(() => get(entry.name));
-        if (run) runs.push(run);
+        if (run) { runs.push(run); signed?.delete(entry.name); }
       }
     }
+    if (active?.run.id) signed?.delete(active.run.id);
+    check(!signed?.size, 'One or more authenticated training runs are missing');
     return runs.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -299,11 +307,20 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
         const rows = id === undefined ? selected : selected.filter((row) => row.id === id);
         check(rows.length && rows.every((row) => row.partition === 'train' || row.partition === 'validation'),
           'SSH transfer excludes final test data');
-        await rights?.requireRows(run.folder, rows, ({ partition }) => partition === 'train' ? 'train' : 'validate', { remote: true });
-        await rights?.requireRows(run.folder, rows, 'retain', { remote: true });
+        return rights?.receipt(run.folder, rows, true);
       };
       const result = run.remote
-        ? await ssh.run({ ...work(controller.signal), verifyTransfer, shuttingDown: () => closed, beforeLaunch: async () => {
+        ? await ssh.run({ ...work(controller.signal), verifyTransfer, shuttingDown: () => closed,
+          observeRemoteCode: async (code) => {
+            const attempt = run.provenance?.attempts.at(-1);
+            if (!attempt || !code) return;
+            check(!attempt.remoteCode || attempt.remoteCode.sourceSha256 === code.sourceSha256,
+              'The recorded SSH worker code has changed');
+            attempt.remoteCode = code;
+            await save(run);
+          }, beforeLaunch: async () => {
+          const current = await verifyTransfer();
+          if (run.provenance && current) run.provenance.attempts.at(-1).dispatchRights = current;
           run.remote.dispatched = true;
           await save(run);
         } })
@@ -382,16 +399,16 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
         chosen = { counts, total, classes: [] };
       } else chosen = checkedClasses(source, previous?.classes ?? input.classes, adapter, config);
       const selectedRows = source.rows(chosen.classes);
-      if (!remote) await rights?.requireRows(source.folder, selectedRows,
-        ({ partition }) => partition === 'train' ? 'train' : 'validate');
+      const binding = datasetBinding(source, selectedRows);
+      let decision;
+      if (!remote) decision = await rights?.receipt(source.folder, selectedRows, false, true);
       let authorization;
       if (remote) {
         const { datasets } = await workspaceSnapshot();
         const projectId = datasets.find(({ folder }) => folder === source.folder)?.project;
         const consent = previous?.remote?.authorization ?? input.remoteAuthorization;
         if (previous?.status !== 'interrupted') {
-          await rights?.requireRows(source.folder, selectedRows, ({ partition }) => partition === 'train' ? 'train' : 'validate', { remote: true });
-          await rights?.requireRows(source.folder, selectedRows, 'retain', { remote: true });
+          decision = await rights?.receipt(source.folder, selectedRows, true, true);
         }
         const bytes = source.diagnostics.classes.filter(({ name }) => chosen.classes.includes(name))
           .reduce((sum, item) => sum + item.inputBytes, 0);
@@ -405,6 +422,13 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
           expiresAt: previous?.remote?.authorization.expiresAt ?? Date.now() + 24 * 60 * 60 * 1000 };
       }
       const reattach = remote && previous?.status === 'interrupted';
+      if (previous) await history?.verifiedReceipt(previous);
+      const code = ledger ? await codeState() : null;
+      if (previous?.provenance) {
+        check(previous.provenance.dataset.sha256 === binding.sha256, 'The prepared dataset or partitions changed');
+        if (!reattach) check(previous.provenance.attempts.at(-1).code.sourceSha256 === code.sourceSha256,
+          'Training code has changed since the checkpoint');
+      }
       let checkpoint;
       if (previous) {
         check(adapter.resume && adapter.version === previous.engineVersion &&
@@ -465,6 +489,12 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
         run.remote = { attempts: [...(run.remote?.attempts ?? []), randomUUID()], authorization, dispatched: false,
           sourceLineage: { kind: 'locked-split', splitId: source.splitId, fingerprint: source.datasetVersion } };
       }
+      if (code) {
+        run.provenance ??= { schemaVersion: 1, dataset: binding, attempts: [], legacyStart: Boolean(previous) };
+        if (!reattach || !run.provenance.attempts.length)
+          run.provenance.attempts.push({ code, observedAt: now,
+            executor: remote ? 'ssh-controller' : 'local', ...(decision ? { rights: decision } : {}) });
+      }
       Object.assign(run, { compute: allocation, stopReason: null, status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
       await save(run);
@@ -514,6 +544,21 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     } finally { if (active === ticket) active = undefined; }
   }
 
+  async function provenanceRun(id) {
+    const run = await get(id);
+    check(!running.has(run.status), 'Wait for a persisted terminal or interrupted run');
+    const receipt = await history?.verifiedReceipt(run);
+    let dataset = 'unknown';
+    if (run.provenance) {
+      try {
+        const source = await splits.trainingSelection(run.folder, engines.adapter(run.engine));
+        dataset = datasetBinding(source, source.rows(run.classes)).sha256 === run.provenance.dataset.sha256
+          ? 'matching-locked-manifest' : 'changed';
+      } catch { dataset = 'unavailable'; }
+    }
+    return { run, receipt, dataset };
+  }
+
   async function publication(id) {
     const run = await get(id);
     check(run.status === 'complete' && run.artifact, 'A completed model is required');
@@ -523,6 +568,8 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
       'The recorded training dataset lineage is unavailable');
     const rows = source.rows(run.classes);
     check(rows.length && rows.length === run.counts.train + run.counts.validation, 'Incomplete model lineage');
+    check(!run.provenance || datasetBinding(source, rows).sha256 === run.provenance.dataset.sha256,
+      'The prepared dataset or partitions changed');
     const decisions = await rights?.requireRows(run.folder, rows, 'publish-model', { attribution: false });
     check(decisions, 'The model rights registry is unavailable');
     return { modelId: id, modelSha256: run.artifact.sha256, splitId: run.splitId, datasetVersion: run.datasetVersion };
@@ -606,6 +653,8 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
       const source = await splits.trainingSelection(run.folder, adapter);
       check(source.splitId === run.splitId && source.datasetVersion === run.datasetVersion,
         'The recorded validation partition is unavailable');
+      check(!run.provenance || datasetBinding(source, source.rows(run.classes)).sha256 === run.provenance.dataset.sha256,
+        'The prepared dataset or partitions changed');
       const allocation = await allocationFor(undefined, run.device, run.compute);
       const result = await compute.run(allocation, ticket.controller, (signal) => adapter.run({
         checkpoint, weights: pretrained, classes: run.classes, config: run.config, device: run.device,
@@ -626,7 +675,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { isSealedDigest } from '../blind-vault.mjs';
 import { check } from '../dataset-library.mjs';
-import { createRightsEngine, journalEntry, subjectFromUfdRow, USES } from './index.mjs';
+import { digest as fingerprint } from '../provenance/schema.mjs';
+import { createRightsEngine, journalEntry, subjectFromUfdRow, USES, verifyJournal } from './index.mjs';
 
 const supported = Object.freeze(['retain', 'train', 'validate', 'evaluate', 'remote-transfer',
   'redistribute', 'publish-model']);
@@ -32,7 +33,54 @@ function decision(state, folder, row, use, { remote = false, attribution = false
     .decide({ subjectId: row.id, use, context: { commercial: false, remote, attribution } });
 }
 
-export function datasetRights(library) {
+const emptyBook = { schemaVersion: 1, scopes: {}, journal: [] };
+
+export function datasetRights(library, ledger) {
+  let memo;
+  let queue = Promise.resolve();
+  async function load(state, full) {
+    const legacy = state.rights ?? emptyBook;
+    if (!ledger) return state;
+    const snapshot = full || !ledger.current() ? await ledger.snapshot({ full }) : ledger.current();
+    const history = snapshot.entries.filter(({ body }) => body.kind === 'rights-baseline' || body.kind === 'rights');
+    const [baseline] = history;
+    const legacyHash = memo?.legacy === legacy ? memo.legacyHash : fingerprint(legacy);
+    if (!baseline) {
+      verifyJournal(legacy.journal);
+      await ledger.append('rights-baseline', { legacyHash, count: legacy.journal.length });
+      return { ...state, rights: legacy };
+    }
+    check(baseline.body.kind === 'rights-baseline' && baseline.body.value.legacyHash === legacyHash,
+      'The legacy rights history differs from its authenticated baseline');
+    const head = history.at(-1).signature;
+    if (memo?.head === head && memo.legacyHash === legacyHash) return { ...state, rights: memo.book };
+    const book = structuredClone(legacy);
+    for (const { body: { kind, value } } of history.slice(1)) {
+      check(kind === 'rights', 'Unexpected rights history baseline');
+      const records = book.scopes[value.scope] ??= {};
+      for (const id of value.subjects) (records[id] ??= []).push(value.statement);
+      book.journal.push(...value.decisions);
+    }
+    verifyJournal(book.journal);
+    memo = { legacy, legacyHash, head, book };
+    return { ...state, rights: book };
+  }
+  function open(state, full = false) {
+    const next = queue.then(() => load(state, full));
+    queue = next.catch(() => {});
+    return next;
+  }
+
+  async function receipt(folder, rows, remote, full = false) {
+    const state = await open(await library.state(), full);
+    const decisions = rows.flatMap((row) => [
+      enforce(state, folder, row, row.partition === 'train' ? 'train' : 'validate', { remote }),
+      ...(remote ? [enforce(state, folder, row, 'retain', { remote })] : []),
+    ]);
+    return { journalHead: state.rights?.journal.at(-1)?.hash ?? null,
+      policy: decisions[0]?.policy ?? null, count: decisions.length, sha256: fingerprint(decisions),
+      checkedAt: decisions[0]?.referenceDate ?? new Date().toISOString() };
+  }
   function enforce(state, folder, row, use, context) {
     check(!context?.remote || !isSealedDigest(state, row.sha256), 'SSH transfer excludes final test data');
     const result = decision(state, folder, row, use, context);
@@ -41,7 +89,7 @@ export function datasetRights(library) {
   }
 
   async function requireRows(folder, rows, use, context) {
-    const state = await library.state();
+    const state = await open(await library.state());
     return rows.map((row) => enforce(state, folder, row, typeof use === 'function' ? use(row) : use, context));
   }
 
@@ -66,29 +114,38 @@ export function datasetRights(library) {
       proof: input.proof === 'license-verification' ? input.proof : 'owner-attestation', reference: input.reference.trim(),
       expiresAt: expiry(input.expiresAt), retentionUntil: expiry(input.retentionUntil),
       requiresAttribution: input.requiresAttribution === true, requiresConsent: input.personalData === true };
-    return library.update(async (state) => {
+    const transaction = ledger ? library.exclusive : library.update;
+    return transaction(async (raw) => {
+      const state = ledger ? await open(raw, true) : raw;
       const items = (await library.members(state, folder)).map(library.describe)
         .filter((row) => digest.test(row.sha256 ?? ''));
       const selected = Array.isArray(input.ids) ? new Set(input.ids) : null;
       check(selected?.size || input.all === true, 'Choose files or confirm the current dataset');
       const rows = selected ? items.filter(({ id }) => selected.has(id)) : items;
       check(rows.length && (!selected || rows.length === selected.size), 'Unknown or unavailable dataset records');
-      const book = state.rights ??= { schemaVersion: 1, scopes: {}, journal: [] };
-      const records = book.scopes[scope(folder)] ??= {};
+      const book = state.rights ??= structuredClone(emptyBook);
+      if (ledger) state.rights = structuredClone(book);
+      const projected = state.rights;
+      const decisions = [];
+      const records = projected.scopes[scope(folder)] ??= {};
       for (const row of rows) {
         (records[subjectKey(row)] ??= []).push(entry);
         for (const use of kind === 'mark-deletion' ? ['retain'] : uses) {
           const result = decision(state, folder, row, use);
-          book.journal.push(journalEntry(result, book.journal.at(-1)));
+          const journal = journalEntry(result, projected.journal.at(-1));
+          projected.journal.push(journal);
+          decisions.push(journal);
         }
       }
+      if (ledger) await ledger.append('rights', { scope: scope(folder), subjects: rows.map(subjectKey),
+        statement: entry, decisions });
       return { folder, affected: rows.length, recordedAt: entry.at };
     });
   }
 
   async function status(folder) {
     folder = await library.canonical(folder);
-    const state = await library.state();
+    const state = await open(await library.state(), true);
     const counts = {};
     for (const row of (await library.members(state, folder)).map(library.describe)) {
       if (!digest.test(row.sha256 ?? '')) continue;
@@ -101,5 +158,5 @@ export function datasetRights(library) {
     return { schemaVersion: 1, folder, counts };
   }
 
-  return { enforce, requireRows, record, status };
+  return { enforce, open, receipt, requireRows, record, status };
 }

@@ -221,9 +221,10 @@ export function splitService(library, rights) {
     const plan = state.splits[slot(folder)];
     check(plan?.lockedAt, 'Lock the split before exporting training data');
     const records = [];
+    const policyState = rights ? await rights.open(state, true) : state;
     for (const row of plan.rows.filter((r) => r.partition === partition)) {
       check(!isSealedDigest(state, row.sha256), 'Final test bytes are not available in training exports');
-      const decision = rights?.enforce(state, folder, row, distribution ? 'redistribute' :
+      const decision = rights?.enforce(policyState, folder, row, distribution ? 'redistribute' :
         partition === 'train' ? 'train' : 'validate', { attribution: distribution && Boolean(row.provenance?.creator ?? row.provenance?.authors) });
       const file = await library.verifySnapshot(row);
       check(file.digest === row.sha256, 'Prepared file has changed');
@@ -293,7 +294,7 @@ export function splitService(library, rights) {
               .flatMap((candidate) => candidate.rows.filter((item) => item.partition === 'test').map((item) => item.sha256)));
           }
           check(!heldOut.has(row.sha256), 'Final test bytes are not available to training');
-          rights?.enforce(current, folder, row, row.partition === 'train' ? 'train' : 'validate');
+          if (rights) rights.enforce(await rights.open(current), folder, row, row.partition === 'train' ? 'train' : 'validate');
           const file = await library.verifySnapshot(row, origins);
           yield { file, id: row.id, category, partition: row.partition, format: row.format };
         }

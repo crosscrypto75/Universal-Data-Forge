@@ -5,6 +5,7 @@ import { availableParallelism, cpus, freemem, totalmem } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { codeState } from './provenance/code-state.mjs';
 import { cpuPngAdapter } from './training-engines.mjs';
 
 export const sshLimits = Object.freeze({ maxFiles: 256, maxBytes: 64 * 1024 ** 2, maxWallSeconds: 3600 });
@@ -37,7 +38,7 @@ async function publish(path, value) {
   } finally { await unlink(staged).catch(() => {}); }
 }
 
-async function discover(root) {
+async function discover(root, includeCode = true) {
   const stat = await statfs(root);
   let gpu = null;
   try {
@@ -53,6 +54,7 @@ async function discover(root) {
   const memory = { totalBytes: totalmem(), freeBytes: freemem() };
   return { protocol: sshProtocol, node: process.versions.node, cpu: cpus()[0]?.model ?? null,
     threads: availableParallelism(), memory, storage: { freeBytes: stat.bavail * stat.bsize }, gpu,
+    ...(includeCode ? { code: await codeState() } : {}),
     engines: Number(process.versions.node.split('.')[0]) >= 24 && memory.freeBytes >= cpuPngAdapter.minFreeMemory
       ? [cpuPngAdapter.id] : [], limits, topology: 'single-host', quotes: null };
 }
@@ -70,12 +72,14 @@ function validatedSpec(spec) {
     Number.isFinite(learningRate) && learningRate >= 0.0001 && learningRate <= 0.2 &&
     (spec.counts.train + spec.counts.validation) * spec.classes.length * cpuPngAdapter.features * epochs <= 300_000_000,
   'Invalid remote training settings');
+  requireValue(!spec.codeSha256 || /^[a-f0-9]{64}$/.test(spec.codeSha256), 'Invalid SSH worker code fingerprint');
   const checkpoint = spec.checkpoint ?? null;
   if (checkpoint) requireValue(integer(checkpoint.epoch, 1, epochs) && Array.isArray(checkpoint.weights) &&
     checkpoint.weights.length === spec.classes.length * (cpuPngAdapter.features + 1) &&
     checkpoint.weights.every((value) => Number.isFinite(value) && Math.abs(value) <= 1e6), 'Invalid warm start');
   return { classes: spec.classes, counts: { train: spec.counts.train, validation: spec.counts.validation },
-    config: { epochs, batchSize, learningRate, seed }, checkpoint, maxWallSeconds: spec.maxWallSeconds, maxBytes: spec.maxBytes, authorizedUntil: spec.authorizedUntil };
+    config: { epochs, batchSize, learningRate, seed }, checkpoint, maxWallSeconds: spec.maxWallSeconds, maxBytes: spec.maxBytes, authorizedUntil: spec.authorizedUntil,
+    ...(spec.codeSha256 ? { codeSha256: spec.codeSha256 } : {}) };
 }
 
 async function jobDir(root, id, create = false) {
@@ -268,7 +272,8 @@ async function rpc(root, input) {
   }
   requireValue(input.op === 'start', 'Unknown remote operation');
   if (current.status !== 'staging') return current;
-  const observed = await discover(root);
+  const observed = await discover(root, Boolean(spec.codeSha256));
+  requireValue(!spec.codeSha256 || observed.code?.sourceSha256 === spec.codeSha256, 'SSH worker source code changed');
   requireValue(observed.engines.includes(cpuPngAdapter.id), 'Remote CPU engine unavailable');
   const counts = { train: 0, validation: 0 };
   let bytes = 0;

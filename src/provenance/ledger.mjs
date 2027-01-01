@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
 import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
@@ -7,6 +9,18 @@ import { check } from '../dataset-library.mjs';
 const format = 'ufd-provenance-ledger/v1';
 const empty = '0'.repeat(64);
 const maxBytes = 32 * 1024 ** 2;
+const execute = promisify(execFile);
+const restrictWindows = Buffer.from([
+  '$ErrorActionPreference = "Stop"',
+  '$path = $env:UFD_VAULT_ACL_TARGET',
+  '$owner = [Security.Principal.WindowsIdentity]::GetCurrent().User',
+  '$acl = [Security.AccessControl.DirectorySecurity]::new()',
+  '$acl.SetOwner($owner)',
+  '$acl.SetAccessRuleProtection($true, $false)',
+  '$rule = [Security.AccessControl.FileSystemAccessRule]::new($owner, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow")',
+  '$acl.AddAccessRule($rule)',
+  'Set-Acl -LiteralPath $path -AclObject $acl',
+].join('\n'), 'utf16le').toString('base64');
 const entryName = (sequence) => String(sequence).padStart(12, '0') + '.json';
 const json = (value) => canonical(value) + '\n';
 
@@ -84,6 +98,22 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
   const pending = join(root, 'entry.pending');
   let queue = Promise.resolve();
   let cached;
+  let protectedTrust;
+  function prepareTrust() {
+    return protectedTrust ??= (async () => {
+      await directory(trust, true);
+      if (process.platform === 'win32' && !await optional(() => lstat(vaultPath))) {
+        const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+        try {
+          await execute(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', restrictWindows],
+            { env: { ...process.env, UFD_VAULT_ACL_TARGET: trust }, windowsHide: true, timeout: 30_000 });
+        } catch (error) {
+          check(false, error.killed ? 'Windows provenance trust setup timed out' :
+            'Could not protect the Windows provenance trust directory');
+        }
+      }
+    })();
+  }
   function serialize(fn) {
     const result = queue.then(fn);
     queue = result.catch(() => {});
@@ -92,7 +122,7 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
 
   async function authenticate(full) {
     await directory(root);
-    await directory(trust, true);
+    await prepareTrust();
     let vault = await read(vaultPath, true);
     if (!vault) {
       check(!(await readdir(root)).some((name) => /^\d+\.json$/.test(name) || name === 'entry.pending'),
@@ -110,7 +140,9 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
       /^[a-f0-9-]{36}$/.test(ledgerId), 'Invalid provenance anchor');
     if (sequence) {
       const path = join(root, entryName(sequence));
-      if (!await read(path)) {
+      const tip = await read(path);
+      if (tip) check(digest(tip) === hash, 'The latest provenance entry differs from the trusted head');
+      else {
         const incomplete = await read(pending);
         check(incomplete && digest(incomplete) === hash && verifyEnvelope(incomplete, vault.publicKey),
           'The anchored provenance entry is missing');
@@ -165,5 +197,5 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
     });
   }
 
-  return { snapshot, append, signedManifest };
+  return { snapshot, append, signedManifest, current: () => cached };
 }

@@ -12,17 +12,22 @@ const status = { complete: 'completed', failed: 'failed', cancelled: 'cancelled'
  * are relative to the roots `training` (<dataDir>/.ufd-training), `bases` (language bases) and
  * `weights` (<dataDir>/.ufd-vision-weights).
  */
-export function manifestFromUfd({ runs = [], evaluations = [] }) {
+export function manifestFromUfd({ runs = [], evaluations = [], redacted = false }) {
   const nodes = new Map();
   const add = (node) => nodes.set(node.id, node);
   for (const run of runs) {
     const runId = `ufd-run:${run.id}`;
-    const datasetId = `ufd-split:${run.splitId}`;
+    const lineage = run.provenance;
+    const datasetId = 'ufd-split:' + run.splitId + (lineage ? ':' + lineage.dataset.sha256 : '');
+    const finalAttempt = lineage?.attempts.at(-1);
+    const authorizations = lineage?.attempts.flatMap(({ rights, dispatchRights }) =>
+      [rights?.sha256, dispatchRights?.sha256].filter(Boolean));
     // Revoking a folder must reach every split made from it.
-    const folderId = `ufd-folder:${run.folder}`;
+    const folderId = redacted ? 'ufd-folder:withheld' : 'ufd-folder:' + run.folder;
     add({ id: folderId, type: 'dataset' });
     add({ id: datasetId, type: 'dataset', version: run.datasetVersion, parents: [folderId],
-      splits: [{ id: run.splitId }] });
+      splits: [{ id: run.splitId }],
+      ...(lineage ? { manifestSha256: lineage.dataset.sha256, authorizationRefs: authorizations } : {}) });
 
     const parents = [];
     if (run.base) {
@@ -56,6 +61,7 @@ export function manifestFromUfd({ runs = [], evaluations = [] }) {
       id: runId, type: 'run', parents,
       framework: { name: run.engine, version: String(run.engineVersion) },
       hyperparameters,
+      ...(finalAttempt ? { code: finalAttempt.code, executor: finalAttempt.executor } : {}),
       ...(seed === undefined ? {} : { seeds: [seed] }),
       ...(Object.keys(environment).length ? { environment } : {}),
       // Remote authorization, bindings and host details are deliberately not copied.
@@ -75,8 +81,11 @@ export function manifestFromUfd({ runs = [], evaluations = [] }) {
     if (run.checkpoint)
       add({
         id: `ufd-checkpoint:${run.id}`, type: 'checkpoint', producedBy: runId, parents,
-        artifacts: [file(`checkpoint-${run.checkpoint.epoch}.${run.base ? 'safetensors' : 'json'}`,
-          run.checkpoint, 'weights')],
+        artifacts: (run.metrics?.filter(({ checkpointSha256 }) => checkpointSha256).length
+          ? run.metrics.filter(({ checkpointSha256 }) => checkpointSha256).map(({ epoch, checkpointSha256 }) =>
+            ({ epoch, sha256: checkpointSha256, ...(epoch === run.checkpoint.epoch ? { bytes: run.checkpoint.bytes } : {}) }))
+          : [run.checkpoint]).map((checkpoint) => file('checkpoint-' + checkpoint.epoch +
+            (run.base ? '.safetensors' : '.json'), checkpoint, 'weights')),
       });
     if (run.artifact)
       add({
@@ -93,7 +102,10 @@ export function manifestFromUfd({ runs = [], evaluations = [] }) {
     add({
       id: `ufd-evaluation:${record.id}`, type: 'evaluation',
       model: `ufd-model:${record.model.id}`, modelSha256: record.model.sha256,
-      dataset: `ufd-split:${record.protocol.splitId}`, splitId: record.protocol.splitId,
+      dataset: (() => {
+        const dataset = runs.find((run) => run.id === record.model.id)?.provenance?.dataset;
+        return 'ufd-split:' + record.protocol.splitId + (dataset ? ':' + dataset.sha256 : '');
+      })(), splitId: record.protocol.splitId,
       partition: 'test',
       protocol: { id: record.protocol.id },
       ...(Object.keys(metrics).length ? { metrics } : {}),

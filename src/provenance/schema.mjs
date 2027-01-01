@@ -171,7 +171,7 @@ const schemas = {
     framework: object({ name: text, version: text }),
     hyperparameters: freeObject, seeds: listOf(seed),
     environment: freeObject, hardware: freeObject,
-    code: object({ commit, dirty: flag }),
+    code: object({ commit, dirty: flag, sourceSha256: sha256 }),
     startedAt: time, finishedAt: time,
     status: oneOf(['completed', 'failed', 'cancelled', 'interrupted', 'running']),
     executor: text,

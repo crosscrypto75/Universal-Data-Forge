@@ -14,6 +14,8 @@ import { pipeline as streamPipeline } from 'node:stream/promises';
 import { localConnector } from './connectors/local.mjs';
 import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
 import { datasetRights } from './rights/service.mjs';
+import { provenanceLedger } from './provenance/ledger.mjs';
+import { loadProvenance, manifestFromUfd, provenanceReport, verifyArtifacts } from './provenance/index.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
 import { largeDownload } from './connectors/hugging-face.mjs';
 import { maxCodeBytes } from './connectors/github.mjs';
@@ -89,6 +91,7 @@ export function createUfdServer({
   pipeline = collect,
   download = downloadEligible,
   recover = recoverCompletedDownload,
+  provenanceTrustDir,
 } = {}) {
   dataDir ??= resolve(process.cwd(), 'data');
   const registry = registryFor(
@@ -99,9 +102,10 @@ export function createUfdServer({
     catalog = workspace(dataDir, registry, persistWorkspace),
     library = datasetLibrary(dataDir, catalog),
     annotations = annotationService(library),
-    rights = datasetRights(library),
+    provenance = provenanceLedger(dataDir, provenanceTrustDir),
+    rights = datasetRights(library, provenance),
     splits = splitService(library, rights),
-    training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot, rights),
+    training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot, rights, provenance),
     evaluation = blindEvaluation(dataDir, library, training, rights),
     benchmarks = benchmarkService(dataDir, evaluation),
     ai = aiConnections(dataDir),
@@ -265,7 +269,7 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200, await training.list());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
-      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote|publication))?$').exec(url.pathname);
+      const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote|publication|provenance))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
         if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
@@ -275,6 +279,19 @@ export function createUfdServer({
         if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
         if (req.method === 'POST' && action === 'preview') return json(res, 200, await training.preview(id, await body(req, 8192)));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
+        if (req.method === 'GET' && action === 'provenance') {
+          const { run, receipt, dataset } = await training.provenanceRun(id);
+          const manifest = manifestFromUfd({ runs: [run], redacted: true });
+          const graph = loadProvenance(manifest);
+          const roots = { training: join(dataDir, '.ufd-training'), weights: join(dataDir, '.ufd-vision-weights'),
+            bases: process.env.UFD_LANGUAGE_MODELS_DIR || join(dataDir, '.ufd-language-bases') };
+          const verification = await verifyArtifacts(graph, { roots });
+          const report = provenanceReport(graph, { verification });
+          const signed = await provenance.signedManifest({ graph: manifest, report,
+            trainingReceipt: receipt, lineage: run.provenance ?? null, currentDataset: dataset });
+          res.setHeader('content-disposition', 'attachment; filename="model-provenance.json"');
+          return json(res, 200, signed);
+        }
         if (req.method === 'GET' && action === 'publication')
           return json(res, 200, await training.publication(id));
         if (req.method === 'GET' && action === 'artifact') {
@@ -327,9 +344,10 @@ export function createUfdServer({
       if (url.pathname === '/api/datasets/export' && req.method === 'GET') {
         const data = await library.list(url.searchParams.get('folder'), {},
           (state, row) => !isSealedDigest(state, row.sha256));
-        const state = await library.state();
-        const rows = data.records.filter((row) => !isSealedDigest(state, row.sha256));
         const distribution = url.searchParams.get('distribution') === 'true';
+        const stored = await library.state();
+        const state = distribution ? await rights.open(stored, true) : stored;
+        const rows = data.records.filter((row) => !isSealedDigest(state, row.sha256));
         const records = distribution ? rows.map((row) => {
           const provenance = row.provenance;
           const decision = rights.enforce(state, data.folder, row, 'redistribute',

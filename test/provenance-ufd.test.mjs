@@ -1,11 +1,12 @@
 // The adapter is checked against records produced by a real UFD CPU training run.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { crc32, deflateSync } from 'node:zlib';
+import { verifyEnvelope } from '../src/provenance/ledger.mjs';
 import { createUfdServer } from '../src/web-app.mjs';
 import {
   datasetImpact, loadProvenance, manifestFromUfd, provenanceReport, verifyArtifacts,
@@ -31,16 +32,21 @@ function png(shade) {
     chunk('IDAT', deflateSync(scan)), chunk('IEND', Buffer.alloc(0))]);
 }
 
-test('describes a real UFD training run and admits what UFD does not record', { timeout: 60_000 },
+test('authenticates a real UFD run and detects changes after restart', { timeout: 60_000 },
   async (t) => {
     const dir = await mkdtemp(join(tmpdir(), 'ufd-prov-run-'));
-    const server = createUfdServer({ dataDir: dir });
-    await new Promise((done) => server.listen(0, '127.0.0.1', done));
+    let server;
+    let base;
+    async function start() {
+      server = createUfdServer({ dataDir: dir, provenanceTrustDir: join(dir, 'fixture-trust') });
+      await new Promise((done) => server.listen(0, '127.0.0.1', done));
+      base = 'http://127.0.0.1:' + server.address().port + '/api/';
+    }
+    await start();
     t.after(async () => {
       await new Promise((done) => server.close(done));
       await rm(dir, { recursive: true, force: true });
     });
-    const base = `http://127.0.0.1:${server.address().port}/api/`;
     const call = async (path, body, headers = { 'content-type': 'application/json' }) => {
       const response = await fetch(base + path, body === undefined ? undefined
         : { method: 'POST', headers, body: Buffer.isBuffer(body) ? body : JSON.stringify(body) });
@@ -98,11 +104,51 @@ test('describes a real UFD training run and admits what UFD does not record', { 
     assert.equal(report.facts.find((f) =>
       f.nodeId === `ufd-evaluation:${evaluation.id}` && f.field === 'metrics').status, 'declared');
     assert.equal(model.documentation.status, 'insufficient');
-    assert.ok(model.documentation.missing.includes(`ufd-run:${run.id}:code.commit`));
+    assert.match(run.provenance.attempts[0].code.sourceSha256, /^[a-f0-9]{64}$/);
+    assert.equal(model.documentation.missing.includes('ufd-run:' + run.id + ':code.commit'),
+      !run.provenance.attempts[0].code.commit);
     assert.equal(model.reproducibility.status, 'not-assessable');
-    const impact = datasetImpact(graph, [`ufd-split:${split.id}`]);
+    const datasetId = graph.byId.get('ufd-run:' + run.id).datasets[0].id;
+    const impact = datasetImpact(graph, [datasetId]);
     assert.deepEqual(impact.affectedModels.map((m) => m.id),
       [`ufd-checkpoint:${run.id}`, `ufd-model:${run.id}`]);
+    const exported = await call('training/runs/' + run.id + '/provenance');
+    assert.ok(verifyEnvelope(exported.manifest, exported.publicKey));
+    const signed = exported.manifest.body.value;
+    assert.equal(signed.currentDataset, 'matching-locked-manifest');
+    assert.match(signed.trainingReceipt.sha256, /^[a-f0-9]{64}$/);
+    assert.match(signed.lineage.attempts[0].rights.journalHead, /^[a-f0-9]{64}$/);
+    assert.deepEqual(signed.lineage.dataset.partitions.map(({ partition }) => partition), ['train', 'validation']);
+    for (const row of records.filter(({ id }) => assignments[id] === 'test')) {
+      assert.ok(!JSON.stringify(signed).includes(row.sha256));
+      assert.ok(!JSON.stringify(signed).includes(row.title));
+    }
+    const runDir = join(dir, '.ufd-training', run.id);
+    const statePath = join(dir, '.ufd-datasets.json');
+    await new Promise((done) => server.close(done));
+    await start();
+    assert.equal((await call('training/runs/' + run.id + '/provenance')).publicKey, exported.publicKey);
+    const runPath = join(runDir, 'run.json');
+    const original = await readFile(runPath, 'utf8');
+    const forged = JSON.parse(original);
+    forged.config.seed++;
+    await writeFile(runPath, JSON.stringify(forged));
+    assert.equal((await fetch(base + 'training/runs/' + run.id + '/provenance')).status, 400);
+    await writeFile(runPath, original);
+    const displaced = join(dir, 'displaced-run');
+    await rename(runDir, displaced);
+    assert.equal((await fetch(base + 'training/runs')).status, 400);
+    await rename(displaced, runDir);
+    const data = JSON.parse(await readFile(statePath, 'utf8'));
+    data.splits['folder:set'].rows.find((row) => row.partition === 'train').sha256 = 'f'.repeat(64);
+    await writeFile(statePath, JSON.stringify(data));
+    assert.equal((await call('training/runs/' + run.id + '/provenance')).manifest.body.value.currentDataset, 'changed');
+    const publish = await fetch(base + 'training/runs/' + run.id + '/publication');
+    assert.equal(publish.status, 400);
+    assert.match((await publish.json()).error, /dataset or partitions changed/);
+    data.rights = { schemaVersion: 1, scopes: { forged: {} }, journal: [] };
+    await writeFile(statePath, JSON.stringify(data));
+    assert.equal((await fetch(base + 'datasets/rights?folder=' + folder)).status, 400);
     // Revoking the whole folder reaches the same models.
     const folderImpact = datasetImpact(graph, ['ufd-folder:' + folder]);
     assert.deepEqual(folderImpact.affectedModels, impact.affectedModels.map((m) =>

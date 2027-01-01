@@ -224,3 +224,15 @@ Declared provenance and licenses remain unverified. Existing annotations and sha
 | SSH transfer and execution | Pinned provider and scoped approval checked before transfers and launch. Linux agent serializes state transitions and recovers abandoned attempts without replay |
 | Remote cleanup | Confirmed terminal cleanup or cleanup after permission withdrawal while connected. Local verified checkpoints remain available |
 | Publication of models based on external weights | Requires separate verification of the base model's rights |
+
+## Authenticated model provenance (UH-UFD-007)
+
+| Operation | Availability |
+|---|---|
+| Signed training manifest | Training export records input commitments, code, initial model, settings, actual rights references and verified checkpoint and model hashes |
+| Shared rights and training history | Ed25519 ledger with a separately retained trusted head and crash recovery for committed writes |
+| Local and SSH provenance | Same signed export. SSH records the observed worker fingerprint and requires it to stay consistent for the retained attempt |
+| Legacy history | Preserved. First use pins the existing rights state. Earlier training runs have no retroactive receipt |
+| Dataset versions | The training binding is documented for UH-UFD-004 |
+
+See the [provenance and trust storage contract](provenance-integration.md). The training manifest contains no final-test records or answer key.

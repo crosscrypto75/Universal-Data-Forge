@@ -480,6 +480,11 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
         ? t('Télécharger la tête Safetensors', 'Download Safetensors head')
         : run.base ? t('Télécharger l’adaptateur LoRA', 'Download LoRA adapter')
           : t('Télécharger le modèle', 'Download model'), { type: 'model' }), ' ');
+      if (['complete', 'cancelled', 'interrupted', 'failed'].includes(run.status)) {
+        const provenance = el('a', t('Manifeste de provenance signé', 'Signed provenance manifest'));
+        provenance.href = '/api/training/runs/' + encodeURIComponent(run.id) + '/provenance';
+        article.append(provenance, ' ');
+      }
       if (run.artifact && run.status === 'complete' && !run.base && !run.pretrained) {
         const permission = el('p');
         permission.setAttribute('role', 'status');
