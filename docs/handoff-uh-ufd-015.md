@@ -29,7 +29,8 @@ node demo/execution-isolation.mjs [ufd-worktrees]
 - The 4th parallel failure was a racy test (it waited 30 ms instead of waiting for the launch); the test now
   waits for the launch itself, with the same assertion.
 - Real Linux suite after the first correction cycle: 8/8. After the second: never fully green (D1).
-- Supervision 28/28, Windows 10/10 and contracts 5/5 passed in both full runs.
+- Windows 10/10 and contracts 5/5 passed in both full runs. Supervision passed 28/28 in the serial run, and
+  27/28 in the parallel one (the racy test above).
 
 ## What was actually executed
 
