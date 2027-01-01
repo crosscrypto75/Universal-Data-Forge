@@ -1,0 +1,93 @@
+// Non-regression for DOT-UFD-001 C010-01 to 03 and for the 009 -> 010 junction (B009-X1, X2).
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  campaignOutcome, confirm, createCampaign, estimateFromResourcePlan, planCampaign, toComparisonProtocol,
+  toUfdTrainingRequest, transition, transitionExperiment,
+} from '../src/experiment-planner/index.mjs';
+
+const make = (over = {}) => ({ schemaVersion: 1, id: 'audit', objective: 'accounting', protocolVersion: '1',
+  taskType: 'classification', architectures: [{ id: 'linear' }], datasets: [{ id: 'd', version: 'v1' }],
+  splits: [{ id: 't', datasetId: 'd', role: 'train' }, { id: 'v', datasetId: 'd', role: 'validation' }],
+  space: { epochs: { type: 'int', values: [1] } }, strategy: { type: 'grid' }, seeds: [1],
+  metrics: [{ id: 'accuracy', unit: 'ratio', direction: 'higher', stage: 'validation' }],
+  hardware: { devices: ['cpu', 'accelerator-0'], maxRamBytes: 2 ** 39, storageBytes: 2 ** 39 },
+  budgets: { maxExperiments: 2, maxExperimentSeconds: 100, maxCampaignSeconds: 1000, maxConcurrent: 1,
+    maxCost: { currency: 'EUR', amount: 10 }, safetyMargin: 0 }, ...over });
+const splitAuthority = (id, role) => ({ role, digest: ({ t: 'a', v: 'b', v2: 'c' })[id].repeat(64), datasetVersion: 'v1' });
+const ports = { rights: () => ({ decision: 'allowed' }), quality: () => ({ status: 'passed' }),
+  estimate: () => ({ verdict: 'compatible-by-estimate', device: 'cpu', ramBytes: 10, vramBytes: 0, storageBytes: 4,
+    seconds: { lower: 1, upper: 5 }, cost: { lower: 0, upper: 0, currency: 'EUR' } }) };
+const plan = (manifest, extra = {}) => planCampaign({ manifest, splitAuthority, ports, ...extra });
+const event = { at: '2027-01-01', actor: 'tester' };
+const advance = (record, ...states) => states.reduce((r, s) => transition(r, s, event), record);
+
+test('C010-01: two names of one setting are refused, in every order', () => {
+  for (const pair of [['accumulation', 'gradientAccumulation'], ['context', 'contextLength'], ['rank', 'loraRank'],
+    ['alpha', 'loraAlpha'], ['inputSize', 'imageSize']])
+    for (const [a, b] of [pair, [...pair].reverse()]) {
+      const space = { [a]: { type: 'int', values: [2] }, [b]: { type: 'int', values: [4] } };
+      assert.throws(() => plan(make({ space })), { code: 'ambiguous-parameter' }, a);
+      assert.throws(() => toUfdTrainingRequest({ seed: 1, config: { [a]: 2, [b]: 4 } },
+        { engine: 'language', folder: 'd', splitId: 'v' }), { code: 'ambiguous-parameter' });
+    }
+  assert.ok(plan(make({ space: { gradientAccumulation: { type: 'int', values: [2] } } })).experiments.length);
+});
+
+test('C010-02: with several validation sets one is named, whatever their order', () => {
+  const two = make({ splits: [...make().splits, { id: 'v2', datasetId: 'd', role: 'validation' }] });
+  const reordered = { ...two, splits: [two.splits[0], two.splits[2], two.splits[1]] };
+  for (const manifest of [two, reordered]) {
+    const built = plan(manifest);
+    assert.throws(() => toComparisonProtocol(manifest, built), { code: 'ambiguous-validation' });
+    assert.equal(toComparisonProtocol(manifest, built, { validationSplitId: 'v' }).evaluationSha256, 'b'.repeat(64));
+    assert.equal(toComparisonProtocol(manifest, built, { validationSplitId: 'v2' }).evaluationSha256, 'c'.repeat(64));
+    assert.throws(() => toComparisonProtocol(manifest, built, { validationSplitId: 't' }), { code: 'invalid-input' });
+  }
+  assert.equal(toComparisonProtocol(make(), plan(make())).evaluationSha256, 'b'.repeat(64));
+});
+
+test('C010-03: completed does not mean that anything ran or succeeded', () => {
+  const first = plan(make());
+  const prior = plan(make(), { previous: first.experiments.map((e) => e.fingerprint) });
+  const empty = advance(createCampaign(prior), 'planned', 'ready', 'running', 'completed');
+  assert.deepEqual(campaignOutcome(empty).counts, { total: 1, completed: 0, confirmed: 0, reused: 1,
+    deferred: 0, rejected: 0, failed: 0, cancelled: 0 });
+  assert.equal(campaignOutcome(empty).outcome, 'nothing-run');
+
+  let record = advance(createCampaign(first), 'planned', 'ready', 'running');
+  assert.equal(campaignOutcome(record).outcome, 'not-completed');
+  const { id } = first.experiments[0];
+  for (const to of ['ready', 'running', 'completed']) record = transitionExperiment(record, id, to, event);
+  record = transition(record, 'completed', event);
+  assert.equal(campaignOutcome(record).outcome, 'unconfirmed');
+  const confirmed = confirm(record, { experimentId: id, providerId: 'local', state: 'completed', at: event.at });
+  assert.equal(campaignOutcome(confirmed).outcome, 'all-confirmed');
+});
+
+const root = process.env.UFD_SIBLINGS;
+const GiB = 1024 ** 3;
+
+test('B009-X1/X2: a real UFD-009 plan gives the figures of the chosen device only',
+  { skip: root ? false : 'UFD_SIBLINGS is not set' }, async () => {
+    const { mergeInventory, planResources, deviceEstimate } =
+      await import(pathToFileURL(join(root, 'ufd-009', 'src', 'resource-planner', 'index.mjs')).href);
+    const inventory = mergeInventory([{ source: 'f', level: 'verified', observation: {
+      memory: { totalBytes: 64 * GiB, availableBytes: 64 * GiB }, storage: { availableBytes: 500 * GiB },
+      software: { torch: '2.0' }, accelerators: [{ model: 'test GPU', kind: 'gpu', memoryType: 'dedicated',
+        totalBytes: GiB, availableBytes: GiB, runtimes: ['cuda'], precisions: ['fp32'] }] } }]);
+    const resource = planResources({ inventory, workload: { mode: 'full-training', parameters: 100_000_000,
+      weightPrecision: 'fp32', activationBytesPerSample: 1_000_000, batchSize: 5, datasetBytes: GiB } });
+    const map = (device) => estimateFromResourcePlan(resource, { device, deviceEstimate });
+    assert.equal(resource.verdict, 'compatible-by-estimate');
+    assert.equal(map('accelerator-0').verdict, 'insufficient');
+    assert.deepEqual([map('accelerator-9').verdict, map('accelerator-9').ramBytes], ['unknown', null]);
+    assert.ok(map('cpu').ramBytes >= resource.assessments[0].requiredBytes.lower);
+    // Through the planner: the insufficient device is rejected, an unknown one needs approval.
+    const on = (device) => plan(make(), { ports: { ...ports, estimate: () => map(device) } });
+    assert.ok(on('accelerator-0').experiments[0].reasons.includes('insufficient-resources'));
+    assert.equal(on('cpu').experiments[0].state, 'planned');
+    assert.throws(() => estimateFromResourcePlan(resource, { device: 'cpu' }), { code: 'invalid-input' });
+  });

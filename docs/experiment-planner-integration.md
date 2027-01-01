@@ -9,6 +9,7 @@ UFD modules. It plans and advises. It does not execute, stop, persist, spend or 
 | --- | --- |
 | `planCampaign({ manifest, splitAuthority, ports?, suggestions?, previous?, sealed? })` | experiments with `planned`, `deferred` or `rejected`, budget summary, `approvalRequired` |
 | `createCampaign(plan)`, `transition`, `transitionExperiment`, `confirm` | new campaign records |
+| `campaignOutcome(record)` | counts and `not-completed`, `nothing-run`, `unconfirmed`, `partial`, `all-confirmed` |
 | `evaluateStopping({ manifest, plan, results, sealed? })` | `continue`, `stop` or `human-review`, always `applied: false` |
 | `resumePlan({ record, plan, results?, maxAttempts?, sealed? })` | one action per experiment, `autoStart: false` |
 | `freezeCandidates(record, configFingerprints, event)` | candidates fixed before final evaluation |
@@ -25,6 +26,10 @@ optional `maxVramBytes`), `budgets` (`maxExperiments`, `maxExperimentSeconds`,
 `maxCampaignSeconds`, `maxConcurrent`, `maxCost {amount, currency}`, optional `safetyMargin`).
 Optional: `referenceModels`, `forbidden`, `acceptance`, `stopping`, `decisions`.
 
+A space may not declare two names of one setting (`accumulation` and `gradientAccumulation`, `context`
+and `contextLength`, `rank`/`loraRank`, `alpha`/`loraAlpha`, `inputSize`/`imageSize`):
+`ambiguous-parameter`.
+
 A parameter is `{ type: int|float|bool|category, values | range {min, max, scale, steps}, when? }`.
 
 ## Ports (host-provided, read-only)
@@ -34,12 +39,22 @@ A parameter is `{ type: int|float|bool|category, values | range {min, max, scale
 | `splitAuthority(id, role)` | split | `{ role, digest, datasetVersion }` | dataset splits and blind vault |
 | `rights({id, version}, 'training')` | dataset | `{ decision: allowed\|denied\|unknown }` | UFD-006 |
 | `quality({id, version})` | dataset | `{ status: passed\|failed\|unknown }` | UFD-005 |
-| `estimate({architecture, config})` | experiment | `{ verdict, device, ramBytes, vramBytes, storageBytes, seconds {lower,upper}, cost {lower,upper,currency} }` | UFD-009 for memory; duration and cost from elsewhere |
+| `estimate({architecture, config})` | experiment | `{ verdict, device, ramBytes, vramBytes, storageBytes, seconds {lower,upper}, cost {lower,upper,currency} }` | `estimateFromResourcePlan(plan, {device, deviceEstimate})` with UFD-009's `deviceEstimate`; duration and cost from elsewhere |
 
 `splitAuthority` is mandatory. A missing or unreadable answer from the other ports is "unknown".
 
 Outputs toward other modules: `toUfdTrainingRequest` (Training Manager body),
-`toComparisonProtocol` (UFD-008), `toProvenanceRun` (UFD-007).
+`toComparisonProtocol(manifest, plan, {validationSplitId?})` (UFD-008; the id is required with several
+validation splits: `ambiguous-validation`), `toProvenanceRun` (UFD-007).
+
+## Estimates from UFD-009
+
+The planner imports nothing: the host passes `deviceEstimate`. The device id is UFD-009's (`cpu`,
+`accelerator-0`, ...) and must be listed in `hardware.devices`. An unknown id gives `unknown` with
+null figures, which require approval. The figures already carry UFD-009's margin and
+`budgets.safetyMargin` is applied again on top: the two compound, on the cautious side.
+
+`completed` means that nothing is open, not that anything ran: read `campaignOutcome`.
 
 ## Results given back
 

@@ -25,7 +25,8 @@ export function createCampaign(plan) {
   return { campaignId: plan.campaignId, manifestFingerprint: plan.manifestFingerprint,
     planFingerprint: plan.planFingerprint, state: 'draft', approvalRequired: plan.approvalRequired,
     experiments: plan.experiments.map((x) => ({ id: x.id, fingerprint: x.fingerprint,
-      configFingerprint: x.configFingerprint, seed: x.seed, state: x.state, confirmed: null })),
+      configFingerprint: x.configFingerprint, seed: x.seed, state: x.state, reasons: [...(x.reasons ?? [])],
+      confirmed: null })),
     frozenCandidates: null, history: [] };
 }
 
@@ -69,6 +70,31 @@ export function confirm(record, report) {
     at: sentence(report.at, 'at') };
   return { ...record, experiments: record.experiments.map((x) =>
     (x.id === report.experimentId ? { ...x, confirmed } : x)) };
+}
+
+/**
+ * What a campaign actually did. `completed` only means that nothing is left open: it says nothing of
+ * success, and no outcome says that a model is good.
+ */
+export function campaignOutcome(record) {
+  const count = (test) => record.experiments.filter(test).length;
+  const done = (x) => x.state === 'completed';
+  const reused = (x) => x.state === 'deferred' && (x.reasons ?? []).includes('already-run');
+  const counts = {
+    total: record.experiments.length,
+    completed: count(done),
+    confirmed: count((x) => done(x) && x.confirmed?.state === 'completed'),
+    reused: count(reused),
+    deferred: count((x) => x.state === 'deferred' && !reused(x)),
+    rejected: count((x) => x.state === 'rejected'),
+    failed: count((x) => x.state === 'failed'),
+    cancelled: count((x) => x.state === 'cancelled'),
+  };
+  const outcome = record.state !== 'completed' ? 'not-completed'
+    : !counts.completed ? 'nothing-run'
+      : counts.confirmed < counts.completed ? 'unconfirmed'
+        : counts.confirmed + counts.reused < counts.total ? 'partial' : 'all-confirmed';
+  return { state: record.state, outcome, counts };
 }
 
 /** Fixes the candidates before any final evaluation. Nothing may be added afterwards. */

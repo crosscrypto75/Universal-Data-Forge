@@ -1,12 +1,18 @@
 // Translations to the contracts of other modules, and mocks. No other module is imported or called.
 import { ensure } from './core.mjs';
 
-/** UFD-009 `planResources` output to the estimate port. It gives no duration or cost. */
-export function estimateFromResourcePlan(plan, { device }) {
-  const { estimate } = plan;
-  return { verdict: plan.verdict, device,
-    ramBytes: estimate.host.upper, vramBytes: device === 'cpu' ? 0 : estimate.device.upper,
-    storageBytes: estimate.storage.totalBytes, seconds: null, cost: null };
+/**
+ * UFD-009 resource plan to the estimate port, for one device. `deviceEstimate` is UFD-009's function,
+ * supplied by the host: the plan's own verdict and ranges are not those of any particular device.
+ * It gives no duration or cost. The figures already include UFD-009's safety margin.
+ */
+export function estimateFromResourcePlan(plan, { device, deviceEstimate } = {}) {
+  ensure(typeof deviceEstimate === 'function' && typeof device === 'string', 'invalid-input',
+    'deviceEstimate and a device are required');
+  const found = deviceEstimate(plan, device);
+  ensure(found?.device === device, 'invalid-input', 'estimate for another device');
+  const { verdict, ramBytes, vramBytes, storageBytes } = found;
+  return { verdict, device, ramBytes, vramBytes, storageBytes, seconds: null, cost: null };
 }
 
 const ufdNames = {
@@ -18,12 +24,23 @@ const ufdNames = {
 const renamed = { gradientAccumulation: 'accumulation', contextLength: 'context', loraRank: 'rank',
   loraAlpha: 'alpha', imageSize: 'inputSize' };
 
+/** Two names of one engine setting: one of the two values would be silently lost. */
+export function ensureUnambiguous(names) {
+  const seen = new Map();
+  for (const name of names) {
+    const setting = Object.hasOwn(renamed, name) ? renamed[name] : name;
+    ensure(!seen.has(setting), 'ambiguous-parameter', `${seen.get(setting)} and ${name}`);
+    seen.set(setting, name);
+  }
+}
+
 /** A request body for the existing Training Manager. It is returned, never sent. */
 export function toUfdTrainingRequest(experiment, { engine, family = engine, folder, splitId, classes, device = 'cpu' }) {
   ensure(Object.hasOwn(ufdNames, family), 'invalid-input', 'unknown engine family');
+  ensureUnambiguous(Object.keys(experiment.config));
   const config = { seed: experiment.seed };
   for (const [key, value] of Object.entries(experiment.config)) {
-    const name = renamed[key] ?? key;
+    const name = Object.hasOwn(renamed, key) ? renamed[key] : key;
     // A setting the engine would silently ignore must not be dropped silently.
     ensure(ufdNames[family].includes(name), 'unsupported-parameter', key);
     config[name] = value;
@@ -32,8 +49,13 @@ export function toUfdTrainingRequest(experiment, { engine, family = engine, fold
 }
 
 /** UFD-008 protocol and run skeletons for the validation results of a plan. */
-export function toComparisonProtocol(manifest, plan) {
-  const split = plan.splits.find((s) => s.role === 'validation');
+export function toComparisonProtocol(manifest, plan, { validationSplitId } = {}) {
+  const validations = plan.splits.filter((s) => s.role === 'validation');
+  // With several validation sets, the order of the manifest must not choose one.
+  ensure(validationSplitId !== undefined || validations.length === 1, 'ambiguous-validation',
+    'name the validationSplitId');
+  const split = validations.find((s) => validationSplitId === undefined || s.id === validationSplitId);
+  ensure(split, 'invalid-input', 'unknown validation split');
   const dataset = manifest.datasets.find((d) => d.id === split.datasetId);
   return { schemaVersion: 1, id: manifest.id, version: manifest.protocolVersion, taskType: manifest.taskType,
     stage: 'validation', dataset, evaluationSha256: split.digest,

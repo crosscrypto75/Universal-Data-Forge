@@ -1,3 +1,4 @@
+import { ensureUnambiguous } from './adapters.mjs';
 import { canonical, compare, digest, ensure, LIMITS } from './core.mjs';
 import { loadManifest, STRATEGIES } from './manifest.mjs';
 import { confirmSplits } from './protection.mjs';
@@ -109,6 +110,7 @@ export function planCampaign({ manifest: input, splitAuthority, ports = {}, sugg
   const { manifest, fingerprint } = loadManifest(input);
   const splits = confirmSplits(manifest, splitAuthority, sealed);
   const space = loadSpace(manifest.space, manifest.forbidden);
+  ensureUnambiguous(space.order);
   const pending = governance(manifest, ports);
   const generated = configurations(manifest, space, suggestions);
   const total = generated.list.length * manifest.architectures.length * manifest.seeds.length;

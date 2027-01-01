@@ -271,7 +271,11 @@ test('freezes candidates once, only from confirmed completions', () => {
 test('speaks the contracts of the other modules through plain data', () => {
   const resource = { verdict: 'compatible-with-conditions',
     estimate: { host: { upper: GiB }, device: { upper: 2 * GiB }, storage: { totalBytes: GiB } } };
-  const built = plan({}, { ports: { ...ports(), estimate: () => estimateFromResourcePlan(resource, { device: 'cpu' }) } });
+  // Stands for UFD-009's function; the real one is exercised in the corrections tests.
+  const deviceEstimate = (_plan, device) => ({ verdict: 'compatible-with-conditions', device,
+    ramBytes: GiB, vramBytes: 0, storageBytes: GiB });
+  const built = plan({}, { ports: { ...ports(),
+    estimate: () => estimateFromResourcePlan(resource, { device: 'cpu', deviceEstimate }) } });
   assert.deepEqual(built.approvalRequired, ['resources-compatible-with-conditions', 'unknown-cost', 'unknown-seconds']);
   const protocol = toComparisonProtocol(manifest(), built);
   assert.deepEqual([protocol.stage, protocol.evaluationSha256], ['validation', valid]);
