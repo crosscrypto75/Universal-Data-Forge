@@ -162,3 +162,17 @@ test('copies of a source declared deleted are still planned', () => {
       [['a', 'already-declared'], ['copy', 'delete']]);
   }
 });
+
+test('A006-01 quarantine keeps expiry actionable through the entire lineage', () => {
+  const input = catalog();
+  input.subjects[0].retention = { expiresAt: '2026-01-01' };
+  input.events = [event('q', 'quarantine', '2026-02-01')];
+  const plan = planDeletion({ catalog: input, now });
+  assert.equal(plan.executed, false);
+  assert.deepEqual(plan.items.map((item) => [item.subjectId, item.action]), [
+    ['a', 'delete'], ['a-copy', 'keep-shared-content'], ['a-crop', 'delete'], ['a-tmp', 'delete'],
+  ]);
+  assert.deepEqual([plan.items[0].state, plan.items[0].reason], ['quarantined', 'expired']);
+  assert.deepEqual(plan.datasets.map(({ subjectId }) => subjectId), ['set']);
+  assert.deepEqual(plan.models.map(({ subjectId }) => subjectId), ['model']);
+});

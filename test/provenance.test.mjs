@@ -280,3 +280,14 @@ test('bounds the number of artifacts', () => {
   const nodes = Array.from({ length: 11 }, (_, i) => ({ id: `m${i}`, type: 'model', artifacts }));
   assert.throws(() => load(nodes), { code: 'graph-too-large' });
 });
+
+test('A007-01 keeps all lineage reasons for a source used in different partitions', () => {
+  const datasets = [{ id: 'source', splitId: 'split-1', partition: 'train' },
+    { id: 'source', splitId: 'split-2', partition: 'validation' }];
+  const impact = (ordered) => datasetImpact(loadProvenance({ schemaVersion: 1, nodes: [
+    { id: 'source', type: 'dataset' }, { id: 'run', type: 'run', datasets: ordered },
+    { id: 'model', type: 'model', producedBy: 'run' },
+  ] }), ['source']);
+  assert.deepEqual(impact(datasets).affectedModels, [{ id: 'model', reasons: ['trained-on', 'validated-on'] }]);
+  assert.deepEqual(impact([...datasets].reverse()), impact(datasets));
+});

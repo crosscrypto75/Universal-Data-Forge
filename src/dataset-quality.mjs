@@ -115,9 +115,10 @@ export function datasetQuality(library, { dataDir, imbalanceRatio = 2 } = {}) {
         const value = row.annotation?.fields[field];
         if (!value) missing.class.push(row.id);
         else {
-          if (!classes.has(key(value)))
-            classes.set(key(value), { name: value, type: row.type, contents: new Set(), verified: new Set() });
-          const entry = classes.get(key(value));
+          const classId = JSON.stringify([row.type, field, key(value)]);
+          if (!classes.has(classId))
+            classes.set(classId, { name: value, type: row.type, contents: new Set(), verified: new Set() });
+          const entry = classes.get(classId);
           entry.contents.add(row.sha256 ?? row.id);
           if (row.annotation.status === 'verified') entry.verified.add(row.sha256 ?? row.id);
         }

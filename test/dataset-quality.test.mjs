@@ -113,3 +113,20 @@ test('imports are usable by the running UFD application', async (t) => {
   assert.equal(quality.status, 200);
   assert.equal((await quality.json()).summary.errors, 0);
 });
+
+test('A005-01 image classes and text categories can share a label without merging', async (t) => {
+  const dir = await sandbox(t);
+  const dataDir = join(dir, 'data');
+  await put(dir, 'inputs/photo.png', png(11));
+  await put(dir, 'inputs/notes.txt', 'Synthetic observation of a specimen.');
+  const manifest = await put(dir, 'inputs/files.jsonl', [
+    JSON.stringify({ path: 'photo.png', class: 'Café' }),
+    JSON.stringify({ path: 'notes.txt', category: 'CAFÉ' }),
+  ].join('\n'));
+  await createImporter({ dataDir }).importManifest({ manifest, folder: 'Set', rights });
+  const report = await reportFor(dataDir, 'Set');
+  assert.deepEqual(report.classes.map(({ name, type }) => [name.toLowerCase(), type]).sort(),
+    [['café', 'image'], ['café', 'text']]);
+  assert.deepEqual(report.findings.filter(({ code }) => code === 'single-class').map(({ details }) => details.type),
+    ['image', 'text']);
+});

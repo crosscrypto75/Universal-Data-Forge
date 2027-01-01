@@ -90,7 +90,7 @@ export function datasetImpact(graph, datasetIds) {
     for (const ref of references(node)) {
       if (!affected.has(ref.id) || node.type === 'evaluation') continue;
       if (ref.via === 'datasets')
-        reach(id, node.datasets.find((d) => d.id === ref.id).partition === 'train'
+        reach(id, ref.partition === 'train'
           ? 'trained-on' : 'validated-on');
       else if (ref.via === 'producedBy') for (const why of affected.get(ref.id)) reach(id, why);
       else reach(id, node.type === 'dataset' ? 'derived-dataset' : 'derived-from-affected');

@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { canonical, digest } from './schema.mjs';
 import { check } from '../dataset-library.mjs';
@@ -9,6 +9,8 @@ import { check } from '../dataset-library.mjs';
 const format = 'ufd-provenance-ledger/v1';
 const empty = '0'.repeat(64);
 const maxBytes = 32 * 1024 ** 2;
+// One application process owns a data root. Its ledger handles share the same writer.
+const stores = new Map();
 const execute = promisify(execFile);
 const restrictWindows = Buffer.from([
   '$ErrorActionPreference = "Stop"',
@@ -49,7 +51,7 @@ async function read(path, secret = false) {
   return value;
 }
 
-async function write(path, value) {
+async function write(path, value, exclusive = false) {
   const content = json(value);
   check(Buffer.byteLength(content) <= maxBytes, 'Provenance record exceeds the storage limit');
   const temporary = path + '.' + randomUUID() + '.tmp';
@@ -59,7 +61,11 @@ async function write(path, value) {
       await file.writeFile(content);
       await file.sync();
     } finally { await file.close(); }
-    await rename(temporary, path);
+    if (!exclusive) await rename(temporary, path);
+    else {
+      try { await link(temporary, path); }
+      catch (error) { if (error.code !== 'EEXIST') throw error; }
+    }
   } finally { await unlink(temporary).catch(() => {}); }
 }
 
@@ -96,11 +102,11 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
   const trust = join(trustDir ? resolve(trustDir) : dirname(resolve(dataDir)), '.ufd-trust-' + scope);
   const vaultPath = join(trust, 'vault.json');
   const pending = join(root, 'entry.pending');
-  let queue = Promise.resolve();
-  let cached;
-  let protectedTrust;
+  const storeId = process.platform === 'win32' ? vaultPath.toLowerCase() : vaultPath;
+  if (!stores.has(storeId)) stores.set(storeId, { queue: Promise.resolve() });
+  const store = stores.get(storeId);
   function prepareTrust() {
-    return protectedTrust ??= (async () => {
+    return store.protectedTrust ??= (async () => {
       await directory(trust, true);
       if (process.platform === 'win32' && !await optional(() => lstat(vaultPath))) {
         const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
@@ -115,8 +121,8 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
     })();
   }
   function serialize(fn) {
-    const result = queue.then(fn);
-    queue = result.catch(() => {});
+    const result = store.queue.then(fn);
+    store.queue = result.catch(() => {});
     return result;
   }
 
@@ -130,7 +136,10 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
       const { privateKey, publicKey } = generateKeyPairSync('ed25519');
       vault = { schemaVersion: 1, privateKey: privateKey.export({ type: 'pkcs8', format: 'pem' }),
         publicKey: publicBytes(publicKey), anchor: { sequence: 0, hash: empty, ledgerId: randomUUID() } };
-      await write(vaultPath, vault);
+      // Install only if absent so a concurrent initializer cannot replace a key.
+      await write(vaultPath, vault, true);
+      vault = await read(vaultPath, true);
+      check(vault, 'The provenance key disappeared during initialization');
     }
     const key = createPrivateKey(vault.privateKey);
     check(vault.schemaVersion === 1 && key.asymmetricKeyType === 'ed25519' &&
@@ -149,8 +158,8 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
         await rename(pending, path);
       }
     }
-    if (!full && cached?.anchor.hash === hash && cached.anchor.ledgerId === ledgerId &&
-        cached.anchor.sequence === sequence && cached.publicKey === vault.publicKey) return { ...cached, vault, key };
+    if (!full && store.cached?.anchor.hash === hash && store.cached.anchor.ledgerId === ledgerId &&
+        store.cached.anchor.sequence === sequence && store.cached.publicKey === vault.publicKey) return { ...store.cached, vault, key };
     const stored = (await readdir(root)).filter((name) => /^\d+\.json$/.test(name)).sort();
     check(stored.length === sequence, 'The provenance history was truncated or extended without approval');
     const entries = [];
@@ -164,8 +173,8 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
       entries.push(entry);
     }
     check(previous === hash, 'Provenance history differs from the trusted head');
-    cached = { entries, anchor: vault.anchor, publicKey: vault.publicKey };
-    return { ...cached, vault, key };
+    store.cached = { entries, anchor: vault.anchor, publicKey: vault.publicKey };
+    return { ...store.cached, vault, key };
   }
 
   function snapshot({ full = true } = {}) {
@@ -185,7 +194,7 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
       await write(pending, entry);
       await write(vaultPath, { ...vault, anchor: next });
       await rename(pending, join(root, entryName(sequence)));
-      cached = { entries: [...entries, entry], anchor: next, publicKey };
+      store.cached = { entries: [...entries, entry], anchor: next, publicKey };
       return structuredClone(entry);
     });
   }
@@ -197,5 +206,5 @@ export function provenanceLedger(dataDir, trustDir = process.env.UFD_PROVENANCE_
     });
   }
 
-  return { snapshot, append, signedManifest, current: () => cached };
+  return { snapshot, append, signedManifest, current: () => store.cached };
 }

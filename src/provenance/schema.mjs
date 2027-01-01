@@ -192,7 +192,7 @@ export function references(node) {
   const parentKind = node.type === 'dataset' ? 'dataset' : 'model';
   for (const id of node.parents ?? []) refs.push({ id, kind: parentKind, via: 'parents' });
   if (node.producedBy) refs.push({ id: node.producedBy, kind: 'run', via: 'producedBy' });
-  for (const item of node.datasets ?? []) refs.push({ id: item.id, kind: 'dataset', via: 'datasets' });
+  for (const item of node.datasets ?? []) refs.push({ id: item.id, kind: 'dataset', via: 'datasets', partition: item.partition });
   if (node.type === 'evaluation') {
     refs.push({ id: node.model, kind: 'model', via: 'model' });
     if (node.dataset) refs.push({ id: node.dataset, kind: 'dataset', via: 'dataset' });

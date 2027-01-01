@@ -14,7 +14,7 @@ export function planDeletion(input) {
   const data = loadCatalog(input.catalog);
   const date = instant(input.now(), 'now');
   const states = new Map(data.subjects.map((s) =>
-    [s.id, lifecycle(s, data.events.get(s.id), date).state]));
+    [s.id, lifecycle(s, data.events.get(s.id), date)]));
 
   const requested = list(input.subjectIds, 'subjectIds').map((id) => {
     ensure(data.byId.has(text(id, 'subjectIds')), 'unknown-subject', id);
@@ -22,8 +22,10 @@ export function planDeletion(input) {
   });
   const targets = new Map();
   for (const id of requested) targets.set(id, { reason: 'requested', origins: new Set([id]) });
-  for (const [id, state] of states)
-    if (due.includes(state)) targets.set(id, { reason: state, origins: new Set([id]) });
+  for (const [id, { state, expired }] of states) {
+    const reason = due.includes(state) ? state : expired ? 'expired' : null;
+    if (reason) targets.set(id, { reason, origins: new Set([id]) });
+  }
 
   const children = new Map();
   for (const subject of data.subjects)
@@ -57,7 +59,7 @@ export function planDeletion(input) {
       subjectId: id,
       origins: [...affected.get(id)].sort(compare),
       reason: targets.get(id)?.reason ?? 'derived-from-target',
-      state: states.get(id),
+      state: states.get(id).state,
     };
     if (subject.kind === 'model')
       models.push({ ...base, action: 'human-review', influence: 'potential', removable: false });
@@ -69,7 +71,7 @@ export function planDeletion(input) {
         kind: subject.kind,
         sha256: subject.sha256,
         location: subject.location,
-        action: states.get(id) === 'deletion-declared' ? 'already-declared'
+        action: states.get(id).state === 'deletion-declared' ? 'already-declared'
           // The same bytes serve another record that is not affected.
           : subject.sha256 && kept.has(subject.sha256) ? 'keep-shared-content' : 'delete',
         otherSources: subject.parents.filter((p) => !affected.has(p)),

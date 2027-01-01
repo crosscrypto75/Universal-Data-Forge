@@ -56,3 +56,15 @@ test('rejects modified entries, substituted entries and valid-prefix rollback', 
   await rename(firstPath, join(log, '000000000003.json'));
   await assert.rejects(restart().snapshot(), /missing or substituted/);
 });
+
+test('concurrent vault initialization keeps one identity and a complete anchor', async (t) => {
+  const { restart } = await fixture(t);
+  const writers = Array.from({ length: 6 }, restart);
+  const stamps = await Promise.all(writers.map((ledger) => ledger.signedManifest({ fixture: true })));
+  assert.equal(new Set(stamps.map((stamp) => stamp.publicKey)).size, 1);
+  await Promise.all(writers.map((ledger, index) => ledger.append('fixture', { index })));
+  const reopened = await restart().snapshot();
+  assert.equal(reopened.anchor.sequence, writers.length);
+  assert.equal(new Set(reopened.entries.map(({ body }) => body.value.index)).size, writers.length);
+  assert.ok(stamps.every(({ manifest }) => verifyEnvelope(manifest, reopened.publicKey)));
+});
