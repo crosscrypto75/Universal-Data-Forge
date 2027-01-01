@@ -56,3 +56,35 @@ Found and fixed before commit: stop during loading could leave a model loaded; c
 `drain` still aborted requests; a hung engine blocked stop forever; eviction was declared but absent; a failed
 restart lifted the suspension; another manager could release a live model's reservation; a request accepted just
 before a stop ran on an unloaded instance.
+
+## COR-003 corrections (2027-01-02)
+
+Starting commit `6292110580789873ea48101f3012774226ccc20d`. Two correction cycles, both used: `9bc749d`
+(DOT-UFD-002) and `e1df5de` (first review, eleven findings). Evidence: `ufd-worktrees/cor-003/reproducers`.
+Engine, authorities and stores are simulated in the regression tests; no physical protection was exercised.
+
+Incompatibilities: `minimumIsolation` defaults to `restricted-process`, so a host must state
+`in-process` to accept such an engine; `reserve` takes `identity` and refuses a different request under a
+known key; `stop` can now throw `store-unresponsive`.
+
+### Open, from the counter-review of `e1df5de`; not corrected, arbitration required
+
+- **Medium, introduced by `e1df5de`:** after another manager's `recover()` and `resolveUnknown`, the owner's
+  `sweep` can put the instance back to `ready` while its lease is being or has been released; it then serves
+  without accounted capacity. **Do not run `recover()` or `resolveUnknown` from a second manager against a
+  live owner.** Candidate fix: lift the doubt only with a lease which is not `releasing`.
+- **Low (older):** `recover()` from another manager between the end of `engine.load` and `ready` kills a
+  healthy load.
+- **Low (older):** an automatic load of a waiting instance can lift a suspension older than it.
+- **Low:** with an external engine, a foreign stop and `resolveUnknown` during a load followed by a failed
+  clean-up `unload` leaves a model loaded with no lease.
+- Not run: the lift ignores `deployment.suspended` (submissions are still refused); `sweep` waits on every
+  unconfirmed stop before later loads; `result()` rechecks neither isolation nor suspension; a load error
+  without `.unknown` is treated as definite; a stop intent which could not be written is lost at restart.
+
+### Other limits
+
+- A013-02: UFD-006 grants no model `inference` right; no real positive authorisation path exists.
+- A013-03: the three authorities are read one after another; the checks are not atomic with the use.
+- T013-01: UFD-011 and this module still account capacity separately; give them disjoint budgets until 014.
+- The reference authority remembers the last 10 000 closed keys only.
