@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -12,7 +14,7 @@ async function fixture(t) {
   const data = join(directory, 'data');
   const anchor = join(directory, 'private');
   const log = join(data, '.ufd-provenance');
-  return { ledger: provenanceLedger(data, anchor), restart: () => provenanceLedger(data, anchor), log };
+  return { ledger: provenanceLedger(data, anchor), restart: () => provenanceLedger(data, anchor), data, anchor, log };
 }
 
 test('signs canonical manifests and independently anchors their history across restart', async (t) => {
@@ -58,7 +60,7 @@ test('rejects modified entries, substituted entries and valid-prefix rollback', 
 });
 
 test('concurrent vault initialization keeps one identity and a complete anchor', async (t) => {
-  const { restart } = await fixture(t);
+  const { restart, data, anchor } = await fixture(t);
   const writers = Array.from({ length: 6 }, restart);
   const stamps = await Promise.all(writers.map((ledger) => ledger.signedManifest({ fixture: true })));
   assert.equal(new Set(stamps.map((stamp) => stamp.publicKey)).size, 1);
@@ -67,4 +69,10 @@ test('concurrent vault initialization keeps one identity and a complete anchor',
   assert.equal(reopened.anchor.sequence, writers.length);
   assert.equal(new Set(reopened.entries.map(({ body }) => body.value.index)).size, writers.length);
   assert.ok(stamps.every(({ manifest }) => verifyEnvelope(manifest, reopened.publicKey)));
+  const script = 'import { provenanceLedger } from ' + JSON.stringify(new URL('../src/provenance/ledger.mjs', import.meta.url).href) +
+    '; const [data, trust] = process.argv.slice(1); console.log(JSON.stringify(await provenanceLedger(data, trust).signedManifest({ reopened: true })));';
+  const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', script, data, anchor]);
+  const independent = JSON.parse(stdout);
+  assert.equal(independent.publicKey, reopened.publicKey);
+  assert.equal(verifyEnvelope(independent.manifest, reopened.publicKey), true);
 });

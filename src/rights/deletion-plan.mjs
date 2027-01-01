@@ -1,6 +1,6 @@
 // Lists what would have to be removed or reviewed. It has no file system access on purpose.
 import { lifecycle } from './lifecycle.mjs';
-import { compare, digest, ensure, instant, list, loadCatalog, object, text } from './schema.mjs';
+import { compare, digest, ensure, instant, list, loadCatalog, MODEL_KINDS, object, text } from './schema.mjs';
 
 export const MODEL_NOTICE =
   'Deleting source data does not remove its influence from a model already trained on it.';
@@ -61,7 +61,7 @@ export function planDeletion(input) {
       reason: targets.get(id)?.reason ?? 'derived-from-target',
       state: states.get(id).state,
     };
-    if (subject.kind === 'model')
+    if (MODEL_KINDS.includes(subject.kind))
       models.push({ ...base, action: 'human-review', influence: 'potential', removable: false });
     else if (subject.kind === 'dataset')
       datasets.push({ ...base, action: 'rebuild-without-targets' });
@@ -89,7 +89,7 @@ export function planDeletion(input) {
     lineageGaps: gaps,
     // A model without recorded sources cannot be ruled out.
     untraceableModels: data.subjects
-      .filter((s) => s.kind === 'model' && !s.parents.length).map((s) => s.id),
+      .filter((s) => MODEL_KINDS.includes(s.kind) && !s.parents.length).map((s) => s.id),
     notice: MODEL_NOTICE,
   };
   return { planId: digest(plan), ...plan };

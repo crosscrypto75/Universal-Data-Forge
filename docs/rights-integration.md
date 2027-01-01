@@ -87,4 +87,21 @@ Le journal local enregistre les déclarations humaines, leur justification et le
 | Publication d’un modèle | Vérification des droits de publication sur les sources d’entraînement et de validation. Les modèles utilisant une base externe nécessitent une vérification séparée de cette base |
 | Cycle de vie | Expiration, refus, attribution et mise en attente de suppression. La mise en attente conserve les octets et les traces locales partagées |
 
-La vue Datasets permet de saisir une décision pour les fichiers actuellement associés. L’API accepte aussi une sélection d’identifiants. La publication externe et la suppression physique locale restent des opérations à part. Les journaux sont protégés par le même périmètre local que la bibliothèque de données. Le chaînage détecte des modifications internes et ne constitue pas une signature. La documentation Compute Manager précise les garanties et les limites du nettoyage distant.
+La vue Datasets permet de saisir une décision pour les fichiers actuellement associés. L’API accepte aussi une sélection d’identifiants. La publication externe et la suppression physique locale restent des opérations à part. Les journaux sont protégés par le même périmètre local que la bibliothèque de données. UFD-007 ancre le journal chaîné dans le registre local signé. La documentation Compute Manager précise les garanties et les limites du nettoyage distant.
+
+## Contrat des droits des modèles pour UH-UFD-012 et UH-UFD-013
+
+Le registre fournit des objets au catalogue de `createRightsEngine`. Il conserve les identifiants stables et les références de preuve. Le moteur UFD-006 rend toutes les décisions. Le registre, les adaptateurs et l’orchestrateur consomment ces décisions sans ajouter de règle d’autorisation. Seul le résultat `allowed` autorise l’opération.
+
+| Objet | Identité et filiation requises |
+| --- | --- |
+| `model` | Identifiant de famille. Porte les permissions et restrictions communes |
+| `model-revision` | Révision, SHA-256 et parent de type `model` |
+| `adapter` ou `derived-model` | Révision, SHA-256 et au moins une révision de base ou un modèle dérivé identifié |
+| `artifact` | SHA-256 et rattachement à une révision, un adaptateur ou un dérivé identifié |
+
+Pour un usage opérationnel, l’appelant calcule ou vérifie l’empreinte réelle et transmet `expectedSha256` à `decide({ subjectId, use, expectedSha256, context })`. Les permissions et preuves restent propres à chaque objet. Une preuve d’un objet empreinté vise la même empreinte. Une preuve de licence exige aussi `licenseStatus: 'verified'` et la déclaration correspondante. Une licence déclarée seule appelle une revue. Une contradiction explicite, une empreinte divergente ou un refus applicable bloque l’opération. Un contrat ou une autorisation écrite peut établir séparément un droit.
+
+`infer`, `evaluate`, `modify` et `redistribute` sont distincts. `context.commercial` et `context.remote` ajoutent respectivement `commercial` et `remote-transfer`. Suivre les obligations d’attribution dans la décision. Les restrictions des parents s’appliquent. Pour une source de données, les opérations dérivées d’inférence, de modification et de redistribution examinent respectivement les droits de consultation, de transformation et de publication du modèle.
+
+L’appelant revérifie avant exécution, transfert ou publication, puis enregistre la décision dans la piste signée existante. Le journal lie les décisions sur modèles à leur type, leur version et leur empreinte lorsqu’elles sont connues. Les lots 012 et 013 raccorderont leur catalogue et leurs points d’exécution à ce contrat. Les parcours historiques d’inférence continuent à utiliser leurs contrôles actuels.

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 
 export const USES = Object.freeze([
   'consult', 'retain', 'transform', 'annotate', 'train', 'validate', 'evaluate',
-  'commercial', 'redistribute', 'remote-transfer', 'publish-model',
+  'commercial', 'redistribute', 'remote-transfer', 'publish-model', 'infer', 'modify',
 ]);
 export const EFFECTS = Object.freeze(['grant', 'deny', 'unknown']);
 export const PROOF_KINDS = Object.freeze([
@@ -12,9 +12,8 @@ export const PROOF_KINDS = Object.freeze([
 ]);
 // Recorded for traceability, never sufficient to authorize anything.
 export const CLAIM_KINDS = Object.freeze(['license-claim', 'source-metadata', 'model-output']);
-export const SUBJECT_KINDS = Object.freeze([
-  'original', 'transformed', 'temporary', 'dataset', 'model',
-]);
+export const MODEL_KINDS = Object.freeze(['model', 'model-revision', 'artifact', 'adapter', 'derived-model']);
+export const SUBJECT_KINDS = Object.freeze(['original', 'transformed', 'temporary', 'dataset', ...MODEL_KINDS]);
 
 export class RightsError extends Error {
   constructor(code, detail) {
@@ -160,7 +159,7 @@ function statement(value) {
 function subject(value) {
   object(value, [
     'id', 'kind', 'sha256', 'parents', 'personalData', 'licenseClaim', 'statements', 'evidence',
-    'retention', 'tags', 'location',
+    'retention', 'tags', 'location', 'revision', 'licenseStatus',
   ], 'subject');
   if (value.retention !== undefined) object(value.retention, ['expiresAt'], 'subject.retention');
   const result = {
@@ -171,6 +170,9 @@ function subject(value) {
       .map((id) => text(id, 'subject.parents')))].sort(compare),
     personalData: boolean(value.personalData, 'subject.personalData', true) ?? false,
     licenseClaim: text(value.licenseClaim, 'subject.licenseClaim', true),
+    revision: text(value.revision, 'subject.revision', true),
+    licenseStatus: value.licenseStatus === undefined ? undefined :
+      oneOf(value.licenseStatus, ['unknown', 'declared', 'verified', 'conflicting'], 'subject.licenseStatus'),
     statements: unique(list(value.statements, 'subject.statements', 1000).map(statement), 'statements'),
     evidence: unique(list(value.evidence, 'subject.evidence', 1000).map(evidence), 'evidence'),
     retention: { expiresAt: instant(value.retention?.expiresAt, 'retention.expiresAt', true) },

@@ -10,6 +10,7 @@ export function journalEntry(decision, previous) {
     previousHash: previous ? previous.hash : GENESIS,
     policy: decision.policy,
     subjectId: decision.subjectId,
+    ...(decision.subjectBinding ? { subjectBinding: decision.subjectBinding } : {}),
     use: decision.use,
     requiredUses: decision.requiredUses,
     context: decision.context,

@@ -2,12 +2,18 @@
 import { lifecycle } from './lifecycle.mjs';
 import {
   boolean, compare, conditions, digest, ensure, instant, list, loadCatalog, object, oneOf,
-  PROOF_KINDS, SUBJECT_KINDS, territory, text, USES, uses,
+  MODEL_KINDS, PROOF_KINDS, SUBJECT_KINDS, territory, text, USES, uses,
 } from './schema.mjs';
 
 export const OUTCOMES = Object.freeze(['allowed', 'review-required', 'denied']);
 const blocking = ['revoked', 'quarantined', 'expired', 'to-delete', 'deletion-declared'];
 const MAX_DEPTH = 64;
+const fingerprint = /^[a-f0-9]{64}$/;
+const metadataOnly = new Set(['consult', 'retain']);
+const bases = ['model-revision', 'derived-model'];
+const requiredParent = { 'model-revision': ['model'], artifact: [...bases, 'adapter'],
+  adapter: bases, 'derived-model': bases };
+const sourcedUse = { infer: 'consult', modify: 'transform', redistribute: 'publish-model' };
 
 /** A policy can only add refusals and reviews. Permissions come from evidenced statements. */
 export function loadPolicy(input) {
@@ -138,10 +144,14 @@ export function createRightsEngine({ policy, catalog, now }) {
         continue;
       }
       const gaps = [...(found.missing ?? [])];
+      const model = MODEL_KINDS.includes(subject.kind);
       const proofs = item.evidence
         .map((id) => subject.evidence.find((e) => e.id === id))
         .filter((e) => PROOF_KINDS.includes(e.kind) && e.recordedBy.type !== 'automated' &&
-          e.recordedAt <= date);
+          e.recordedAt <= date && (!model || (
+            (subject.kind === 'model' || fingerprint.test(subject.sha256 ?? '') && e.sha256 === subject.sha256) &&
+            (e.kind !== 'license-verification' || subject.licenseStatus === 'verified' && subject.licenseClaim)
+          )));
       const consented = proofs.filter((e) => e.kind === 'consent');
       if (consented.some((e) => state.withdrawnConsents.has(e.id))) {
         spoke = true;
@@ -150,7 +160,7 @@ export function createRightsEngine({ policy, catalog, now }) {
       }
       if (!proofs.length) gaps.push('evidence');
       if ((limits.requiresConsent || subject.personalData) && !consented.length) gaps.push('consent');
-      if (limits.requiresAttribution && use === 'redistribute' && !request.attribution)
+      if (limits.requiresAttribution && ['redistribute', 'publish-model'].includes(use) && !request.attribution)
         gaps.push('attribution');
       granted.push({ item, proofs, gaps });
     }
@@ -162,7 +172,16 @@ export function createRightsEngine({ policy, catalog, now }) {
     if (memo.has(key)) return;
     ensure(!path.has(subject.id), 'lineage-cycle', subject.id);
     ensure(path.size < MAX_DEPTH, 'lineage-too-deep', subject.id);
-    ensure(subject.kind !== 'model', 'not-a-data-subject', subject.id);
+    const model = MODEL_KINDS.includes(subject.kind);
+    if (model) {
+      if (subject.licenseStatus === 'conflicting') record(trace, 'denied', 'conflicting-license', use, subject.id);
+      if (subject.kind !== 'model') {
+        if (!fingerprint.test(subject.sha256 ?? '')) need(trace, 'artifact-fingerprint', use, subject.id);
+        if (subject.kind !== 'artifact' && !subject.revision) need(trace, 'model-revision', use, subject.id);
+        if (!subject.parents.some((id) => requiredParent[subject.kind].includes(data.byId.get(id)?.kind)))
+          need(trace, 'model-lineage', use, subject.id);
+      }
+    }
     path.add(subject.id);
     const state = lifecycle(subject, data.events.get(subject.id), date);
     if (blocking.includes(state.state)) record(trace, 'denied', `state-${state.state}`, use, subject.id);
@@ -178,7 +197,7 @@ export function createRightsEngine({ policy, catalog, now }) {
 
     const { granted, refused, spoke } = statementsFor(trace, subject, state, use, request, date);
     const complete = granted.filter((g) => !g.gaps.length);
-    const inherits = !spoke && subject.parents.length > 0;
+    const inherits = !model && !spoke && subject.parents.length > 0;
     if (complete.length) {
       for (const { item, proofs } of complete) {
         trace.rules.add(item.id);
@@ -208,7 +227,8 @@ export function createRightsEngine({ policy, catalog, now }) {
         need(trace, 'lineage', use, parentId);
         continue;
       }
-      evaluate(trace, parent, use, request, date, path, memo);
+      const parentUse = model && !MODEL_KINDS.includes(parent.kind) ? sourcedUse[use] ?? use : use;
+      evaluate(trace, parent, parentUse, request, date, path, memo);
       if (subject.kind === 'transformed')
         evaluate(trace, parent, 'transform', request, date, path, memo);
     }
@@ -217,7 +237,7 @@ export function createRightsEngine({ policy, catalog, now }) {
   }
 
   function decide(input) {
-    object(input, ['subjectId', 'use', 'context'], 'request');
+    object(input, ['subjectId', 'use', 'context', 'expectedSha256'], 'request');
     const use = oneOf(input.use, USES, 'request.use');
     const request = context(input.context);
     const date = instant(now(), 'now');
@@ -232,6 +252,14 @@ export function createRightsEngine({ policy, catalog, now }) {
       rules: new Set(), obligations: new Set(),
     };
     const subject = data.byId.get(subjectId);
+    const model = MODEL_KINDS.includes(subject?.kind);
+    if (subject && (model && ['transform', 'annotate'].includes(use) || !model && ['infer', 'modify'].includes(use)))
+      record(trace, 'denied', 'use-not-applicable', use, subjectId);
+    if (model && requiredUses.some((required) => !metadataOnly.has(required))) {
+      if (subject.kind === 'model') need(trace, 'model-revision', use, subjectId);
+      else if (!fingerprint.test(input.expectedSha256 ?? '')) need(trace, 'verified-artifact', use, subjectId);
+      else if (input.expectedSha256 !== subject.sha256) record(trace, 'denied', 'artifact-fingerprint-mismatch', use, subjectId);
+    }
     const memo = new Set();
     for (const required of requiredUses) {
       if (subject) evaluate(trace, subject, required, request, date, new Set(), memo);
@@ -246,6 +274,9 @@ export function createRightsEngine({ policy, catalog, now }) {
       schemaVersion: 1,
       outcome: trace.outcome,
       subjectId,
+      ...(model ? { subjectBinding: { kind: subject.kind,
+        ...(subject.revision ? { revision: subject.revision } : {}),
+        ...(subject.sha256 ? { sha256: subject.sha256 } : {}) } } : {}),
       use,
       requiredUses,
       context: request,

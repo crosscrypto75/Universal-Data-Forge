@@ -43,10 +43,11 @@ test('an explicit evidenced permission allows only its own use', () => {
 
 test('an unknown permission never authorizes, for any use', () => {
   for (const use of USES) {
-    assert.equal(decide(datum([]), use).outcome, 'review-required', use);
+    const expected = ['infer', 'modify'].includes(use) ? 'denied' : 'review-required';
+    assert.equal(decide(datum([]), use).outcome, expected, use);
     const declared = { id: 'u', uses: [use], effect: 'unknown' };
-    assert.equal(decide(datum([declared]), use).outcome, 'review-required', use);
-    assert.equal(decide(datum([grant([use]), declared]), use).outcome, 'review-required', use);
+    assert.equal(decide(datum([declared]), use).outcome, expected, use);
+    assert.equal(decide(datum([grant([use]), declared]), use).outcome, expected, use);
   }
   const strict = { ...POLICY, unknown: { train: 'deny', 'remote-transfer': 'deny' } };
   assert.equal(decide(datum([]), 'train', {}, { policy: strict }).outcome, 'denied');
