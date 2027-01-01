@@ -153,3 +153,16 @@ test('a sandbox that cannot be built starts nothing', { skip, timeout: 200_000 }
   await assert.rejects(s.manager.start(id, { token: s.held.token }), (e) => e.code === 'not-started');
   assert.deepEqual([s.manager.status(id).state, s.manager.status(id).release], ['failed', 'done']);
 });
+
+// Defect D1: a very short run must not leave the host's own messages in the program's output.
+test('the output of short runs is the program output only', { skip, timeout: 200_000 }, async () => {
+  const noisy = [];
+  for (let round = 0; round < 8; round += 1) {
+    await Promise.all(Array.from({ length: 4 }, async () => {
+      const handle = await adapter.launch({ argv: ['/bin/sh', '-c', 'echo only-this'], limits: { wallMs: 20_000 } });
+      await handle.done;
+      if (handle.output !== 'only-this\n') noisy.push(handle.output);
+    }));
+  }
+  assert.deepEqual(noisy, []);
+});

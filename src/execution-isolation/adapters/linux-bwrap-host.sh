@@ -55,7 +55,10 @@ printf '{"event":"started","pid":%s}\n' "$init"
       'in '*) printf '%s\n' "${line#in }" >&5 ;;
     esac
   done
-  [ -f "$dir/reason" ] || echo supervisor-gone >"$dir/reason"
+  # The run may already be over and its directory gone: nothing is left to do, and nothing is to be printed,
+  # since this stream is the program's output.
+  [ -d "$dir" ] || exit 0
+  [ -f "$dir/reason" ] || echo supervisor-gone 2>/dev/null >"$dir/reason"
   kill -9 "$init" 2>/dev/null
 ) &
 reader=$!
@@ -71,7 +74,9 @@ done
 wait "$monitor"; code=$?
 if [ -f "$dir/reason" ]; then reason=$(cat "$dir/reason"); else reason=exited; fi
 kill -9 "$init" 2>/dev/null
-kill "$reader" 2>/dev/null
+# KILL, then wait: a signal caught before the subshell reset its traps would leave the reader running.
+kill -9 "$reader" 2>/dev/null
+wait "$reader" 2>/dev/null
 tries=0
 while alive "$init" && [ $tries -lt 250 ]; do sleep 0.02; tries=$((tries + 1)); done
 stopped=true; evidence='"pid-namespace-init-gone"'
