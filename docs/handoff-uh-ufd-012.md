@@ -87,3 +87,16 @@ Starting commit `88040a52dafb8bae009d462fd9a97a8df74594f8`. Corrects the two Med
 - `excludeEvidence(revision, reference, { actor, reason })`: a person (permission `exclude-evidence`) sets aside a
   result which names no valid digest. Journalled, the reference stays, it never counts, and it holds only for the
   examined content. A result which cannot be fetched cannot be excluded.
+
+### Open after the only counter-review of the third cycle; no further cycle
+
+Reproducer: `ufd-worktrees/cor-003/cycle3/counter-review/a.mjs`.
+
+- **Medium, new (X1, X2, X5):** a person can exclude an *unfavourable* result whose digest is missing or
+  misspelled (upper case, `sha256:`), and the old approval becomes usable again without requalification. Only a
+  digest of the result is journalled, not its content.
+- **Medium, not fully corrected (H1):** `health()` can still say `anchored` while the anchor holds an older head,
+  when the read-back after a late write is slow or hung. Candidate fix: keep `writing` raised until it returns.
+- **Medium-low (H2):** another instance's unanchored write is not seen until this one reads again.
+- **Low:** `health()` stays `anchored` after `corrupt-history` (H3); an older successful read clears a newer
+  failure (H4); a non-object result cannot be excluded (X4); exclusion takes no reviewed digest (X6).
