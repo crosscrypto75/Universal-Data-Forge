@@ -251,3 +251,6 @@ See the [provenance and trust storage contract](provenance-integration.md). The 
 | Create, review, approve and reopen a signed experiment plan | Functional | Training API fixture with a locked split and CPU model, including wrong revision and fingerprint refusals, current rights and reopening after server restart |
 | Estimate on an explicitly selected device | Advisory | B009-X1/X2 with the integrated UFD-009 resource planner, retaining the device, inventory identifier, memory type and uncertainty |
 | Interpret a provider observation and propose stopping | Consultative library | Tests for unbound and foreign observations and for validation other than the approved split |
+
+| Prepare a mono-validation campaign and reopen it | Functional, inactive execution | Chrome and API restart checks. No dispatch endpoint, scheduler or reservation |
+| Autonomous orchestration | Unavailable | DOT-UFD-007 A–H retained in the integration guide pending shared contracts |

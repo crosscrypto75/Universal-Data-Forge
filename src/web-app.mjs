@@ -272,11 +272,13 @@ export function createUfdServer({
         return json(res, 200, await experiments.list());
       if (url.pathname === '/api/experiments' && req.method === 'POST')
         return json(res, 201, await experiments.create(await body(req)));
-      const campaign = /^\/api\/experiments\/([a-f0-9-]+)(?:\/(approve))?$/.exec(url.pathname);
+      const campaign = /^\/api\/experiments\/([a-f0-9-]+)(?:\/(approve|prepare))?$/.exec(url.pathname);
       if (campaign && !campaign[2] && req.method === 'GET')
         return json(res, 200, await experiments.get(campaign[1]));
       if (campaign?.[2] === 'approve' && req.method === 'POST')
         return json(res, 200, await experiments.approve(campaign[1], await body(req)));
+      if (campaign?.[2] === 'prepare' && req.method === 'POST')
+        return json(res, 200, await experiments.prepare(campaign[1], await body(req)));
       if (url.pathname === '/api/compute/inventory' && req.method === 'GET')
         return json(res, 200, await training.resourceAdvice({ providerId: url.searchParams.get('provider') ?? 'local' }));
       if (url.pathname === '/api/compute/plan' && req.method === 'POST') {
@@ -849,7 +851,7 @@ export function createUfdServer({
       }
       json(
         res,
-        e instanceof SyntaxError || e instanceof InputError || ['PlannerError', 'ComparisonError', 'ExperimentError'].includes(e.name) || e.message === 'unknownTaxon'
+        e instanceof SyntaxError || e instanceof InputError || ['PlannerError', 'ComparisonError', 'ExperimentError', 'OrchestratorError'].includes(e.name) || e.message === 'unknownTaxon'
           ? 400
           : 500,
         {

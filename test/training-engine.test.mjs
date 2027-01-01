@@ -180,11 +180,20 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
     Array(4).fill(['cpu', planned.inventory.id]));
   assert.ok(!JSON.stringify(planned).includes('withheld-'));
   await call(experimentPath + '/approve', { confirmed: true, planFingerprint: 'wrong' }, 400);
+  await call(experimentPath + '/prepare', { planFingerprint: planned.plan.planFingerprint }, 400);
   const approved = await call(experimentPath + '/approve', { confirmed: true, planFingerprint: planned.plan.planFingerprint,
     approves: planned.plan.approvalRequired });
   assert.equal(approved.frozen, planned.plan.planFingerprint);
   await close(); await open();
   assert.deepEqual(await call(experimentPath), approved);
+  const prepared = await call(experimentPath + '/prepare', { planFingerprint: approved.frozen });
+  assert.deepEqual([prepared.orchestration.status, prepared.orchestration.attempts, prepared.orchestration.checkpoints], ['inactive', [], []]);
+  assert.deepEqual(await call(experimentPath + '/prepare', { planFingerprint: approved.frozen }), prepared);
+  for (const action of ['start', 'tick', 'resume', 'retry', 'cancel']) {
+    await call(experimentPath + '/' + action, {}, 404);
+  }
+  await close(); await open();
+  assert.deepEqual(await call(experimentPath), prepared);
   assert.deepEqual(await call('training/runs'), []);
   assert.equal(grant.affected, sample.length);
   const scope = await call('datasets/rights?folder=' + folder);

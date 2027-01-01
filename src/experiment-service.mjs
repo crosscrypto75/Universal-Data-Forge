@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { checkPlan } from './experiment-orchestrator/contract.mjs';
 import { check, sha } from './dataset-library.mjs';
 import { protectedEvaluationSets } from './blind-vault.mjs';
 import { deviceEstimate, planResources } from './resource-planner/index.mjs';
@@ -124,6 +125,21 @@ export function experimentService({ library, training, ledger, quality }) {
       return value;
     });
   }
-  return { options, get, create, approve, async list() { return [...(await records()).values()].map(
+  function prepare(id, approval) {
+    return serialized(async () => {
+      const record = await get(id);
+      check(record.campaign.state === 'ready' && record.frozen === record.plan.planFingerprint &&
+        approval?.planFingerprint === record.frozen, 'Approve the exact plan before preparing a campaign');
+      checkPlan(record.manifest, record.plan);
+      if (record.orchestration) return record;
+      const orchestration = { status: 'inactive', acceptedAt: new Date().toISOString(), planFingerprint: record.frozen,
+        attempts: [], checkpoints: [], reconciliation: 'no-execution',
+        reason: 'Reservations and physical isolation contracts are not qualified' };
+      const value = { ...record, orchestration };
+      await ledger.append('experiment-plan', value);
+      return value;
+    });
+  }
+  return { options, get, create, approve, prepare, async list() { return [...(await records()).values()].map(
     ({ id, manifest, campaign, frozen }) => ({ id, objective: manifest.objective, state: campaign.state, frozen })); } };
 }

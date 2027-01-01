@@ -68,7 +68,26 @@ function buildExperimentPlans({ section, api, el, button }) {
       table.append(row);
     }
     result.append(table);
-    if (record.frozen) result.append(el('p', t('Plan approuvé et gelé', 'Approved and frozen plan')));
+    if (record.frozen) {
+      result.append(el('p', t('Plan approuvé et gelé', 'Approved and frozen plan')));
+      if (!record.orchestration) button(result, t('Préparer la campagne', 'Prepare campaign'), () => handle(async () => {
+        show(await api('experiments/' + record.id + '/prepare', { planFingerprint: record.frozen }));
+      }));
+      else {
+        result.append(el('h4', t('Orchestrateur inactif', 'Orchestrator inactive')),
+          el('p', t('Exécution indisponible jusqu’à qualification de la réservation et de l’isolation.',
+            'Execution is unavailable until reservation and isolation are qualified.')),
+          el('p', t('Tentatives', 'Attempts') + ' · ' + record.orchestration.attempts.length + ' · ' +
+            t('Checkpoints', 'Checkpoints') + ' · ' + record.orchestration.checkpoints.length),
+          el('p', t('Réconciliation', 'Reconciliation') + ' · ' + t('Aucune exécution', 'No execution')));
+        const audit = el('details');
+        audit.append(el('summary', t('Historique, budgets et provenance', 'History, budgets and provenance')),
+          el('pre', JSON.stringify({ history: record.campaign.history, acceptedAt: record.orchestration.acceptedAt,
+            budgets: record.manifest.budgets, binding: record.binding, model: record.model, provenance: record.provenance }, null, 2)));
+        result.append(audit);
+        button(result, t('Exécuter la campagne', 'Execute campaign'), null, true);
+      }
+    }
     else if (record.plan.experiments.some(({ state }) => state === 'planned')) {
       const approvals = record.plan.approvalRequired.map((code) => {
         const input = el('input'), label = el('label', code + ' ');

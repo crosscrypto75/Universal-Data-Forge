@@ -110,6 +110,15 @@ function governance(manifest, ports) {
  * Builds a plan. `ports` are optional read-only functions: estimate, rights, quality. `previous`
  * lists fingerprints already run, which are not scheduled again.
  */
+export function configurationContext(manifest, splits) {
+  // What must be identical for two experiments to be the same experiment.
+  return { taskType: manifest.taskType, protocolVersion: manifest.protocolVersion,
+    ...(manifest.referenceModels?.length ? { referenceModels: [...manifest.referenceModels].sort((a, b) => compare(a.id, b.id)) } : {}),
+    ...(manifest.validationSplitId ? { validationSplitId: manifest.validationSplitId } : {}),
+    datasets: [...manifest.datasets].sort((a, b) => compare(a.id, b.id)),
+    splits: splits.map((s) => [s.role, s.digest]).sort() };
+}
+
 export function planCampaign({ manifest: input, splitAuthority, ports = {}, suggestions, previous = [], sealed = [] }) {
   const { manifest, fingerprint } = loadManifest(input);
   const splits = confirmSplits(manifest, splitAuthority, sealed);
@@ -120,12 +129,7 @@ export function planCampaign({ manifest: input, splitAuthority, ports = {}, sugg
   const total = generated.list.length * manifest.architectures.length * manifest.seeds.length;
   ensure(total <= LIMITS.combinations, 'search-space-too-large', `${total} experiments`);
 
-  // What must be identical for two experiments to be the same experiment.
-  const context = { taskType: manifest.taskType, protocolVersion: manifest.protocolVersion,
-    ...(manifest.referenceModels?.length ? { referenceModels: [...manifest.referenceModels].sort((a, b) => compare(a.id, b.id)) } : {}),
-    ...(manifest.validationSplitId ? { validationSplitId: manifest.validationSplitId } : {}),
-    datasets: [...manifest.datasets].sort((a, b) => compare(a.id, b.id)),
-    splits: splits.map((s) => [s.role, s.digest]).sort() };
+  const context = configurationContext(manifest, splits);
   const done = new Set(previous);
   const margin = manifest.budgets.safetyMargin ?? 0.15;
   const experiments = [];
