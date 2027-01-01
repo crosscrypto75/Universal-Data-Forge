@@ -6,8 +6,12 @@ import { check } from './dataset-library.mjs';
 import { visionWeights } from './vision-weights.mjs';
 import { visionFeature } from './torch-vision.mjs';
 import { engineRegistry } from './training-engines.mjs';
+import { computeRegistry, wallBudgetExceeded } from './compute-providers.mjs';
+import { protocol as cpuBlindProtocol } from './blind-inference.mjs';
+import { visionProtocol, visionAbstentionProtocol } from './vision-blind.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const artifactProtocols = [cpuBlindProtocol, visionProtocol, visionAbstentionProtocol];
 const running = new Set(['preparing', 'running', 'cancelling']);
 const hash = (data) => createHash('sha256').update(data).digest('hex');
 
@@ -89,6 +93,7 @@ function checkedClasses(source, selected, adapter, config) {
 export function trainingService(dataDir, splits, fetchImpl) {
   const root = join(dataDir, '.ufd-training');
   const engines = engineRegistry();
+  const compute = computeRegistry();
   const weights = visionWeights(dataDir, fetchImpl);
   let active;
   let dispatches = 0;
@@ -146,6 +151,33 @@ export function trainingService(dataDir, splits, fetchImpl) {
     return data;
   }
 
+  async function computeProviders(refresh = false) {
+    const { engines: detected } = await engines.status(refresh);
+    return { schemaVersion: 1, providers: compute.providers().map((provider) => ({
+      ...provider, resources: provider.resources.map((resource) => ({
+        ...resource,
+        engines: detected.filter((item) => item.runnable && item.devices.includes(resource.device)).map((item) => {
+          const adapter = engines.adapter(item.id);
+          return {
+            id: item.id, version: item.version, task: item.task, resume: item.resume,
+            artifactProtocols: artifactProtocols.filter((protocol) =>
+              protocol.engine === item.id && protocol.engineVersion === item.version).map(({ id }) => id),
+            limits: { minFreeMemoryBytes: adapter.minFreeMemory, maxExamples: adapter.maxExamples,
+              maxClasses: adapter.maxClasses, maxSampleBytes: adapter.maxBytes, ...(adapter.maxBatch ? { maxBatch: adapter.maxBatch } : {}) },
+          };
+        }),
+      })),
+    })) };
+  }
+
+  function allocationFor(request, device, stored) {
+    if (!stored) return compute.select(request, device);
+    const { providerVersion, ...selection } = stored;
+    const allocation = compute.select(selection, device);
+    check(providerVersion === allocation.providerVersion, 'The recorded compute provider version is unavailable');
+    return allocation;
+  }
+
   async function diskFree() {
     try {
       const free = await statfs(dataDir);
@@ -194,14 +226,16 @@ export function trainingService(dataDir, splits, fetchImpl) {
   async function estimate(input) {
     const adapter = engines.adapter(input.engine);
     check(adapter?.needsWeights, 'Resource estimation is available for the PyTorch vision adapter');
+    const allocation = allocationFor(input.compute, input.device);
     const status = (await engines.status()).engines.find((entry) => entry.id === adapter.id);
-    check(status?.devices.includes(input.device), 'Choose a detected device');
+    check(status?.runnable && status.devices.includes(input.device), 'Choose a detected device');
     const config = settings(input.config, true);
     check(config.batchSize <= adapter.maxBatch, 'Batch size exceeds this adapter limit');
     const source = await splits.trainingSelection(input.folder, adapter);
     check(input.splitId === source.splitId, 'Confirm the currently locked dataset split');
     const chosen = checkedClasses(source, input.classes, adapter, config);
-    return forecast(source, chosen, config, input.device, await list(), await diskFree(), status.runtime);
+    const forecasted = forecast(source, chosen, config, input.device, await list(), await diskFree(), status.runtime);
+    return { ...forecasted, budgetSeconds: allocation.maxWallSeconds, compute: allocation };
   }
 
   async function runEngine(ticket, adapter, source, expectedFiles, checkpoint, pretrained) {
@@ -212,11 +246,11 @@ export function trainingService(dataDir, splits, fetchImpl) {
       run.status = 'running';
       log(run, checkpoint ? 'resumed' : 'started', { epoch: run.completedEpoch });
       await save(run);
-      const result = await adapter.run({
+      const result = await compute.run(run.compute, controller, (signal) => adapter.run({
         classes: run.classes, config: run.config, checkpoint, weights: pretrained,
         device: run.device, counts: run.counts, runDir: path,
-        samples: source.samples(run.classes, controller.signal),
-        expectedFiles, signal: controller.signal,
+        samples: source.samples(run.classes, signal),
+        expectedFiles, signal,
         onProgress: ({ type, ...progress }) => { run.progress = progress; },
         onCheckpoint: async ({ epoch, weights, metrics }) => {
           const file = 'checkpoint-' + epoch + '.json';
@@ -235,7 +269,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
           log(run, 'epoch', { epoch });
           await save(run);
         },
-      });
+      }));
       ticket.finalizing = true;
       if (result.cancelled || controller.signal.aborted) {
         outcome.status = 'cancelled';
@@ -258,6 +292,10 @@ export function trainingService(dataDir, splits, fetchImpl) {
       log(run, outcome.status);
     } finally {
       ticket.finalizing = true;
+      if (controller.signal.reason === wallBudgetExceeded) {
+        outcome.stopReason = 'compute-budget';
+        log(run, 'computeBudgetExceeded');
+      }
       const final = { ...run, ...outcome, progress: null, finishedAt: new Date().toISOString() };
       try { await save(final); } finally { if (active === ticket) active = undefined; }
     }
@@ -274,6 +312,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const adapter = engines.adapter(previous?.engine ?? input.engine);
       const device = previous?.device ?? input.device;
       check(adapter, 'Choose an approved training adapter');
+      const allocation = allocationFor(input.compute, device, previous?.compute);
       const status = adapter.needsWeights ? (await engines.status()).engines.find((item) => item.id === adapter.id) : null;
       check(adapter.needsWeights ? status?.runnable && status.devices.includes(device) : device === 'cpu',
         'Choose a detected compatible training device');
@@ -319,10 +358,10 @@ export function trainingService(dataDir, splits, fetchImpl) {
         const budget = forecast(source, chosen, config, device, [], await diskFree(), runtime);
         check(budget.freeStorageBytes === null || budget.freeStorageBytes >= budget.storageReserveBytes,
           'Insufficient storage for scratch features and checkpoints');
-        run.budget = budget;
+        run.budget = { ...budget, budgetSeconds: allocation.maxWallSeconds };
       }
       if (!previous) await mkdir(runPath(run.id), { mode: 0o700 });
-      Object.assign(run, { status: 'preparing', progress: null, finishedAt: null, error: null });
+      Object.assign(run, { compute: allocation, stopReason: null, status: 'preparing', progress: null, finishedAt: null, error: null });
       ticket.run = run;
       await save(run);
       void runEngine(ticket, adapter, source, chosen.total, checkpoint, pretrained).catch((error) => {
@@ -395,12 +434,13 @@ export function trainingService(dataDir, splits, fetchImpl) {
       const source = await splits.trainingSelection(run.folder, adapter);
       check(source.splitId === run.splitId && source.datasetVersion === run.datasetVersion,
         'The recorded validation partition is unavailable');
-      const result = await adapter.run({
+      const allocation = allocationFor(undefined, run.device, run.compute);
+      const result = await compute.run(allocation, ticket.controller, (signal) => adapter.run({
         checkpoint, weights: pretrained, classes: run.classes, config: run.config, device: run.device,
         counts: { train: 0, validation: run.counts.validation }, validationOnly: true, runDir: path,
-        samples: source.samples(run.classes, ticket.controller.signal, 'validation'),
-        signal: ticket.controller.signal,
-      });
+        samples: source.samples(run.classes, signal, 'validation'), signal,
+      }));
+      check(ticket.controller.signal.reason !== wallBudgetExceeded, 'Validation replay exceeded the compute wall-clock budget');
       check(!result.cancelled && result.validation, 'Validation replay was interrupted');
       run.validationReplay = { date: new Date().toISOString(), metrics: result.validation, artifact: run.artifact.sha256 };
       log(run, 'validationReplay');
@@ -413,7 +453,7 @@ export function trainingService(dataDir, splits, fetchImpl) {
 
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
-    engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
+    computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
     resume: (id) => launch({}, id), cancel, artifact, revalidate,
     shutdown() { closed = true; active?.controller.abort(); },
   };

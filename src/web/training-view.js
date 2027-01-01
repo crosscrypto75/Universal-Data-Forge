@@ -20,7 +20,14 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   folder.add(new Option(t('Sélectionner un dataset', 'Select a dataset'), ''));
   for (const item of datasets) folder.add(new Option(item.name, ':' + item.folder));
   const engine = control(t('Moteur', 'Engine'), el('select'));
-  const device = control(t('Périphérique', 'Device'), el('select'));
+  const device = control(t('Ressource de calcul', 'Compute resource'), el('select'));
+  const wallBudget = control(t('Durée maximale par tentative (s)', 'Maximum duration per attempt (s)'), el('input'));
+  Object.assign(wallBudget, { type: 'number', min: 1, max: 3600, step: 1, value: 3600, required: true });
+  const providerLabels = {
+    local: t('Local', 'Local'),
+    'private-server': t('Serveur privé', 'Private server'),
+    'external-gpu': t('Fournisseur GPU externe', 'External GPU provider'),
+  };
   const weightsPanel = el('fieldset');
   weightsPanel.hidden = true;
   const weightChoice = el('select');
@@ -89,7 +96,9 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
       t('Réserve disque ', 'Disk reserve ') + (estimate.storageReserveBytes / 1024 ** 2).toFixed(1) + ' MiB',
       estimate.timeBasis === 'prior-local-run' ? t('projection sur une mesure locale', 'projection from a local measurement')
         : t('fourchette sans mesure locale', 'range without a local measurement'),
-    ].join(' · ');
+      estimate.timeSeconds.upper > estimate.budgetSeconds
+        ? t('La fourchette dépasse la durée maximale choisie.', 'The upper estimate exceeds the chosen duration limit.') : '',
+    ].filter(Boolean).join(' · ');
   }, true);
   visionOptions.append(estimateResult);
   form.append(visionOptions);
@@ -116,10 +125,11 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
     epoch: t('Époque enregistrée', 'Epoch saved'), complete: t('Modèle enregistré', 'Model saved'),
     cancelRequested: t('Annulation demandée', 'Cancellation requested'), cancelled: status.cancelled,
     interrupted: status.interrupted, failed: status.failed,
+    computeBudgetExceeded: t('Durée de calcul maximale atteinte', 'Compute time limit reached'),
     validationReplay: t('Validation rejouée depuis le checkpoint', 'Validation replayed from checkpoint'),
   };
   let selection, current = [], choosing = 0, busy = false, polling;
-  let engineChoices = [], availableWeights = [], downloading = false;
+  let engineChoices = [], providers = [], availableWeights = [], downloading = false;
   const activeEngine = () => engineChoices.find((item) => item.id === engine.value);
   const readyWeight = () => availableWeights.some((item) => item.id === weightChoice.value && item.cached);
   async function loadWeights(previous) {
@@ -145,8 +155,10 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   const formatBytes = (value) => (value / 1024 ** 3).toFixed(2) + ' GiB';
   function payload() {
     const pair = firstCritical.value && secondCritical.value ? [firstCritical.value, secondCritical.value] : null;
+    const resource = device.selectedOptions[0].dataset;
     return {
-      folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: device.value,
+      folder: selection.folder, splitId: selection.splitId, engine: engine.value, device: resource.device,
+      compute: { providerId: resource.provider, resourceId: resource.resource, maxWallSeconds: Number(wallBudget.value) },
       ...(activeEngine()?.needsWeights ? { weightsId: weightChoice.value } : {}),
       classes: chosen(),
       config: { epochs: Number(epochs.value), batchSize: Number(batchSize.value),
@@ -193,6 +205,7 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   }
   async function detect(refresh = false) {
     const detected = await api('training/engines' + (refresh ? '?refresh=1' : ''));
+    ({ providers } = await api('compute/providers'));
     if (!section.isConnected) return;
     const { cpu, availableThreads, memory, gpu } = detected.hardware;
     resources.textContent = [
@@ -219,9 +232,28 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
   async function syncEngine() {
     const selected = activeEngine();
     const previous = device.value;
-    device.replaceChildren(...(selected?.devices ?? []).map((id) => new Option(
-      selected?.runtime?.devices.find((item) => item.id === id)?.name ?? id.toUpperCase(), id)));
-    if (Array.from(device.options).some((option) => option.value === previous)) device.value = previous;
+    const options = [];
+    const unavailable = (label) => {
+      const option = new Option(label + ' · ' + t('indisponible', 'unavailable'), '');
+      option.disabled = true;
+      options.push(option);
+    };
+    for (const provider of providers) {
+      const label = providerLabels[provider.id] ?? provider.id;
+      if (!provider.available) { unavailable(label); continue; }
+      for (const item of provider.resources) {
+        const option = new Option([label, item.kind.toUpperCase(), item.name].filter(Boolean).join(' · '), provider.id + '/' + item.id);
+        option.disabled = !item.engines.some((candidate) => candidate.id === selected?.id);
+        Object.assign(option.dataset, { provider: provider.id, resource: item.id, device: item.device });
+        options.push(option);
+      }
+      if (provider.unavailableKinds.includes('gpu')) unavailable(label + ' · GPU');
+    }
+    device.replaceChildren(...options);
+    const chosenResource = options.find((option) => !option.disabled && option.value === previous) ??
+      options.find((option) => !option.disabled);
+    device.value = chosenResource?.value ?? '';
+    device.disabled = !chosenResource;
     weightsPanel.hidden = !selected?.needsWeights;
     visionOptions.hidden = !selected?.needsWeights;
     estimateResult.textContent = '';
@@ -289,6 +321,13 @@ async function buildTrainingView({ panel, datasets, api, el, button, report }) {
           t(' époques · ', ' epochs · ') + run.counts.train + ' / ' + run.counts.validation +
           t(' images · ', ' images · ') + run.classes.join(', ')));
       if (run.error) article.append(el('p', run.error));
+      if (run.compute) article.append(el('p', [
+        providerLabels[run.compute.providerId] ?? run.compute.providerId,
+        run.compute.resourceId.toUpperCase(),
+        run.compute.maxWallSeconds + ' s ' + t('maximum par tentative', 'maximum per attempt'),
+      ].join(' · ')));
+      if (run.stopReason === 'compute-budget')
+        article.append(el('p', t('Durée maximale atteinte.', 'Compute time limit reached.')));
       if (run.progress?.total) {
         const meter = el('progress');
         meter.max = run.progress.total;

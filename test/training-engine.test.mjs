@@ -10,6 +10,18 @@ import { createUfdServer } from '../src/web-app.mjs';
 
 const digest = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
+test('local compute deadline aborts execution and preserves the deadline reason', async () => {
+  const { computeRegistry, wallBudgetExceeded } = await import('../src/compute-providers.mjs');
+  const compute = computeRegistry();
+  const budget = compute.select({ maxWallSeconds: 1 });
+  const controller = new AbortController();
+  const result = await compute.run(budget, controller, async (signal) => {
+    await assert.rejects(wait(10_000, undefined, { signal }), { name: 'AbortError' });
+    return signal.reason;
+  });
+  assert.equal(result, wallBudgetExceeded);
+});
+
 function samplePng(category, example) {
   const width = 24;
   const height = 24;
@@ -125,9 +137,20 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   const hardware = await call('training/engines');
   assert.equal(hardware.engines.find((item) => item.id === 'ufd-cpu-png').runnable, true);
   assert.ok(hardware.hardware.memory.totalBytes > 0);
+  const { providers } = await call('compute/providers');
+  const local = providers.find((provider) => provider.id === 'local');
+  assert.ok(local.resources[0].engines.some((item) =>
+    item.id === 'ufd-cpu-png' && item.artifactProtocols.includes('ufd-blind-cpu-v1')));
+  assert.deepEqual(local.capabilities.partitions, ['train', 'validation']);
+  assert.ok(providers.filter((provider) => provider.id !== 'local').every((provider) =>
+    !provider.available && !provider.resources.length));
   await call('training/runs', { ...baseInput, engine: 'pytorch' }, 400);
   await call('training/runs', { ...baseInput, device: 'gpu' }, 400);
-  const created = await call('training/runs', baseInput, 202);
+  await call('training/runs', { ...baseInput, compute: { providerId: 'private-server' } }, 400);
+  await call('training/runs', { ...baseInput, compute: { maxWallSeconds: 3601 } }, 400);
+  const compute = { providerId: 'local', resourceId: 'cpu', maxWallSeconds: 30 };
+  const created = await call('training/runs', { ...baseInput, compute }, 202);
+  assert.deepEqual(created.compute, { ...compute, providerVersion: '1' });
   await call('training/runs', baseInput, 400);
   const before = await until(created.id, (run) => run.completedEpoch >= 1 && run.status !== 'complete');
   await call('training/runs/' + created.id + '/cancel', {}, 202);
@@ -143,6 +166,7 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   assert.equal((await call('training/runs/' + created.id)).status, 'cancelled');
   await call('training/runs/' + created.id + '/resume', {}, 202);
   const complete = await until(created.id, (run) => run.status === 'complete');
+  assert.deepEqual(complete.compute, created.compute);
   assert.equal(complete.metrics.length, 24);
   const last = complete.metrics.at(-1);
   assert.equal(last.validation.count, 2);

@@ -184,6 +184,8 @@ export function createUfdServer({
       const evaluationRun = /^\/api\/evaluation\/runs\/([a-f0-9-]+)$/.exec(url.pathname);
       if (req.method === 'GET' && evaluationRun)
         return json(res, 200, await evaluation.get(evaluationRun[1]));
+      if (url.pathname === '/api/compute/providers' && req.method === 'GET')
+        return json(res, 200, await training.computeProviders(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/engines' && req.method === 'GET')
         return json(res, 200, await training.engines(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/selection' && req.method === 'GET')
