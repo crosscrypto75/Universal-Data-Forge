@@ -1,4 +1,5 @@
 import { benchmarkService } from './benchmark-service.mjs';
+import { aiConnections } from './ai-connections.mjs';
 import { blindEvaluation } from './blind-evaluation.mjs';
 import { isSealedDigest } from './blind-vault.mjs';
 import { trainingService } from './training-service.mjs';
@@ -37,6 +38,7 @@ const styles = await asset('style.css'),
     '\n' +
     (await asset('dataset-library.js')) + '\n' +
     (await asset('training-view.js')) + '\n' +
+    (await asset('ai-connections-view.js')) + '\n' +
     (await asset('blind-view.js')) + '\n' +
     (await asset('benchmark-view.js')) + '\n' +
     (await asset('views.js'));
@@ -97,6 +99,7 @@ export function createUfdServer({
     training = trainingService(dataDir, splits, fetchImpl),
     evaluation = blindEvaluation(dataDir, library, training),
     benchmarks = benchmarkService(dataDir, evaluation),
+    ai = aiConnections(dataDir),
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
@@ -184,6 +187,16 @@ export function createUfdServer({
       const evaluationRun = /^\/api\/evaluation\/runs\/([a-f0-9-]+)$/.exec(url.pathname);
       if (req.method === 'GET' && evaluationRun)
         return json(res, 200, await evaluation.get(evaluationRun[1]));
+      if (url.pathname === '/api/ai/connections' && req.method === 'GET') return json(res, 200, await ai.snapshot());
+      if (url.pathname.startsWith('/api/ai/') && req.method === 'POST') {
+        if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
+          return json(res, 415, { error: 'Expected JSON request' });
+        if (url.pathname === '/api/ai/settings') return json(res, 200, await ai.configure(await body(req, 8192)));
+        if (url.pathname === '/api/ai/test') return json(res, 200, await ai.test());
+        if (url.pathname === '/api/ai/model') return json(res, 200, await ai.inspect(await body(req, 8192)));
+        if (url.pathname === '/api/ai/infer') return json(res, 200, await ai.infer(await body(req, 16384)));
+        if (url.pathname === '/api/ai/cancel') return json(res, 200, ai.cancel());
+      }
       if (url.pathname === '/api/compute/providers' && req.method === 'GET')
         return json(res, 200, await training.computeProviders(url.searchParams.get('refresh') === '1'));
       if (url.pathname === '/api/training/engines' && req.method === 'GET')
@@ -714,7 +727,7 @@ export function createUfdServer({
       );
     }
   });
-  server.once('close', () => { benchmarks.shutdown(); evaluation.shutdown(); training.shutdown(); });
+  server.once('close', () => { benchmarks.shutdown(); evaluation.shutdown(); training.shutdown(); ai.shutdown(); });
   return server;
 }
 

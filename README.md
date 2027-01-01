@@ -66,6 +66,10 @@ The demo writes images and its manifest under `data/`, which is ignored by Git. 
 
 In Datasets, assign verified classes to PNG images and lock a split with training and validation examples for each class. Open Training, choose the dataset and classes, set epochs, batch size, learning rate and seed, then start the CPU run. The page shows measured validation loss and accuracy, progress, logs, and downloadable checkpoints and model weights. A cancelled or interrupted run can resume its latest completed epoch. The final test partition stays sealed. See the [functional inventory](docs/functional-inventory.md) for the supported image and resource limits.
 
+## AI Connections
+
+Open AI Connections and test an existing local Ollama daemon. The view lists installed model revisions and reports the capabilities Ollama declares. For a prompt trial, select a compatible model and authorize the local request. Ollama must report that its cloud features are disabled. Settings and trial metadata stay local. See the [connector contract](docs/ai-connectors-and-benchmarks.md#ai-connector-manager-v1).
+
 ## Blind evaluation
 
 Open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.

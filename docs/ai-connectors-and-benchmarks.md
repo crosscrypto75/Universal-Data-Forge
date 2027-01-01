@@ -2,6 +2,14 @@
 
 **Target design for further adapters.** The active [CPU benchmark](../README.md#benchmark-comparison) covers deterministic image classification and local aggregate comparison. Follow the [delivery sequence](roadmap.md). The first benchmark must run locally without a paid account, a hosted service or a model-based judge.
 
+## AI Connector Manager V1
+
+The registry distinguishes provider, versioned adapter, named connection and model digest. A connection owns endpoint, permissions and billing metadata. Engine compatibility, observed resource usage and scoring remain separate. The first adapter implements test, discovery, inspection and one text generation request. MCP stays unavailable and will advertise specific permitted operations if implemented.
+
+Ollama connects directly to 127.0.0.1 on a configurable port. UFD reads version, model manifests and allowlisted model metadata. Reported modalities and features remain declarations. A generation attempt requires a current discovered digest, text completion capability, verified cloud-disabled status and a locally listed model no larger than 1 GiB. An older Ollama daemon lacking the cloud status endpoint can still be inspected. It cannot receive prompts. The adapter never pulls weights, runs tools, invokes CLI logins or reads authentication files. See [Ollama local-only settings](https://docs.ollama.com/faq).
+
+Each generation needs per-request consent and uses one prompt up to 4 KiB, one active operation, 1,024 context tokens, 128 output tokens, a 60-second request deadline and immediate unload requested from Ollama. UFD cancels the HTTP request on demand. Its local history keeps at most 40 model fingerprints, outcomes and measured durations. Prompts and response bodies stay out of the history and settings. An in-flight attempt found on restart is presented as interrupted.
+
 ## Separate acquisition, execution and scoring
 
 The collection registry owns source queries, media rights and provenance. A separate AI registry owns explicitly configured model providers and runtime capabilities. Enabling a source gives it no access to models. Enabling an AI connection gives it no access to collections, answers or private paths. Both managers can share navigation and status conventions.

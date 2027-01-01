@@ -160,3 +160,12 @@ The verified scale profile is a throughput test with one epoch and a frozen back
 | Cancellation, resume and history | Verified with 10 photos | A separate run with a 120 s budget stopped after epoch 1, verified the saved checkpoint, and resumed after restart to finish 30 epochs. Another restart preserved allocation, export and validation replay. Replay measured 2/2 on the small validation fixture. Test export returned HTTP 400 and no final evaluation ran. The V1 CPU classifier regression also checks equal artifact hashes through the old and explicit provider APIs. |
 
 Local GPU, private servers and external GPU providers are unavailable in Compute Manager V1. The [provider contract](compute-providers.md) records future authorization, cost, transfer and recovery requirements. This increment adds no remote dispatch or transfer capability.
+
+## AI Connector Manager V1
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Ollama discovery and availability | Verified on this host for the unavailable state | Chrome headless opened AI Connections, ran the connection test, displayed the unreachable local service and kept inference disabled. The Ollama executable and local listener were absent. |
+| Model inspection, generation transport and recovery | Verified against a controlled loopback protocol fixture | Checked model fingerprints, denied remote models and cloud-enabled dispatch, bounded prompt and responses, refused redirects, tested missing models, transport errors, cancellation, single-operation concurrency and restart persistence. No prompt, response body or upstream credential field was stored. No real model inference was performed. |
+
+Future connectors remain unavailable. The Ollama adapter uses a compatible local daemon with cloud features disabled and an already installed compatible model. See the [adapter boundaries](ai-connectors-and-benchmarks.md#ai-connector-manager-v1).

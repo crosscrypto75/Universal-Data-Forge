@@ -458,9 +458,10 @@ if (query) {
     }
   }
   const training = () => buildTrainingView({ panel, datasets: model.datasets, api, el, button, report });
+  const ai = () => buildAiConnectionsView({ panel, api, el, button });
   const blind = () => buildBlindView({ panel, datasets: model.datasets, api, el, report });
   const comparison = () => buildBenchmarkView({ panel, api, el, button, report });
-  const views = { collection, connectors, preferences, datasets, models, training, blind, comparison, history: historyView, projects };
+  const views = { collection, connectors, preferences, datasets, models, training, ai, blind, comparison, history: historyView, projects };
   function show() {
     clearTimeout(timer);
     const version = ++revision;
