@@ -76,7 +76,9 @@ Training offers a CPU Transformers and PEFT LoRA adapter after its local runtime
 
 ## Blind evaluation
 
-Open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.
+For image classification, open Blind evaluation and select a completed UFD CPU model and its locked dataset. The test requires human-verified classes supported by that model. UFD keeps the reference key in the trusted evaluator and sends only downsampled pixels and neutral IDs to the restricted inference process. The history displays aggregate classification metrics and groups comparable runs by protocol fingerprint. The test is never used for training or automatic tuning.
+
+LoRA adapters can use the [restricted language evaluation](docs/language-blind-evaluation.md) on compatible locked JSONL cases. The protocol is enabled only after a CPU and isolation probe passes.
 
 ## Benchmark comparison
 

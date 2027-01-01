@@ -1,5 +1,6 @@
 import { visionProtocol, visionAbstentionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { protocol as blindProtocol } from './blind-inference.mjs';
+import { languageBlindStatus, languageProtocol } from './language-blind.mjs';
 import { sha } from './dataset-library.mjs';
 
 export const judges = Object.freeze([
@@ -25,16 +26,17 @@ const protocols = Object.freeze([
   definition('document-recognition', 'deterministic'),
   definition('code', 'deterministic'),
   definition('text-reasoning', 'human'),
-  definition('text-exact-match', 'deterministic'),
+  definition('text-exact-match', 'deterministic', languageProtocol.id),
   definition('audio', 'deterministic'),
   definition('structured-data', 'deterministic'),
   definition('other', 'human'),
 ]);
 
 export async function benchmarkRegistry() {
-  const vision = await visionBlindStatus();
+  const [vision, text] = await Promise.all([visionBlindStatus(), languageBlindStatus()]);
   return { schemaVersion: 1, judges, protocols: protocols.map((spec) =>
-    [visionProtocol.id, visionAbstentionProtocol.id].includes(spec.blindProtocol) ? { ...spec, available: !!vision } : spec) };
+    spec.blindProtocol === languageProtocol.id ? { ...spec, available: !!text } :
+      [visionProtocol.id, visionAbstentionProtocol.id].includes(spec.blindProtocol) ? { ...spec, available: !!vision } : spec) };
 }
 export const benchmarkProtocol = (id) => protocols.find((spec) => spec.id === id && spec.available);
 export const protocolForBlindResult = (id) => protocols.find((spec) => spec.blindProtocol === id && spec.available);

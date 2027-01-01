@@ -13,6 +13,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
     'image-classification': t('Classification d’images', 'Image classification'),
     'document-recognition': t('Reconnaissance de documents', 'Document recognition'),
     code: t('Code', 'Code'), 'text-reasoning': t('Texte et raisonnement', 'Text and reasoning'),
+    'text-exact-match': t('Correspondance exacte de texte', 'Text exact match'),
     audio: 'Audio', 'structured-data': t('Données structurées', 'Structured data'), other: t('Autres domaines', 'Other domains'),
   };
   const protocolName = (item) => domains[item.domain] +
@@ -148,11 +149,13 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
   function renderReport(value) {
     const keys = {
       accuracy: t('Exactitude', 'Accuracy'), samples: t('Échantillons', 'Samples'),
+      correct: t('Correspondances exactes', 'Exact matches'),
       macroPrecision: t('Précision macro', 'Macro precision'), macroRecall: t('Rappel macro', 'Macro recall'),
       macroF1: 'Macro F1', inferenceTotalMs: t('Inférence totale', 'Total inference'),
       latencyMeanMs: t('Latence moyenne', 'Mean latency'), latencyP50Ms: 'P50', latencyP95Ms: 'P95',
       evaluationWallMs: t('Durée du passage d’évaluation', 'Evaluation pass duration'), inferenceCpuMs: t('Temps CPU inférence', 'Inference CPU time'),
       sampledPeakRssBytes: t('RAM RSS maximale observée', 'Maximum observed resident RAM'),
+      peakRssBytes: t('Pic RSS du processus', 'Worker peak RSS'),
       gpuTimeMs: 'GPU', vramBytes: 'VRAM', abstentionRate: t('Abstention', 'Abstention'),
       selectiveAccuracy: t('Exactitude des réponses retenues', 'Accuracy on accepted responses'),
       accuracyLower95: t('Wilson 95 % borne basse', 'Wilson 95% lower bound'),
@@ -185,7 +188,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
       el('p', t('Wilson et ses bornes sont des estimations. Les macros moyennent les classes dont la mesure est définie.',
         'Wilson bounds are estimates. Macro scores average classes with a defined measurement.')),
       el('h3', t('Exactitude par modèle', 'Accuracy by model')), chart,
-      matrixTable([t('Mesure', 'Metric'), ...header], Object.entries(keys).map(([id, name]) =>
+      matrixTable([t('Mesure', 'Metric'), ...header], Object.entries(keys).filter(([id]) => rows.some((row) => id in row.summary)).map(([id, name]) =>
         [name, ...rows.map((row) => metricText(row.summary[id]))])));
     if (value.comparability.timing === 'matched-recorded-conditions') {
       const latency = el('div');
@@ -205,7 +208,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
       const detail = el('details');
       const h = row.conditions;
       const c = row.model.config;
-      detail.append(el('summary', t('Versions, conditions et matrice · ', 'Versions, conditions and matrix · ') + header[i]),
+      detail.append(el('summary', t('Versions et conditions · ', 'Versions and conditions · ') + header[i]),
         el('p', [
           row.model.engine + ' v' + row.model.engineVersion, 'SHA-256 ' + row.model.sha256,
           t('Époques ', 'Epochs ') + (c.epochs ?? unavailable), t('Lot ', 'Batch ') + (c.batchSize ?? unavailable),
@@ -215,7 +218,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
           h.threads && h.threads + t(' fils', ' threads'),
           h.ramBytes && metricText({ state: 'measured', unit: 'bytes', value: h.ramBytes }) + t(' de RAM', ' RAM'),
           h.freeRamBytesAtStart != null && metricText({ state: 'measured', unit: 'bytes', value: h.freeRamBytesAtStart }) +
-            t(' libres au départ', ' free at start')].filter(Boolean).join(' · ') || unavailable),
+            t(' libres au départ', ' free at start')].filter(Boolean).join(' · ') || unavailable));
+      if (row.confusionMatrix) detail.append(
         matrixTable([t('Référence / prédiction', 'Reference / prediction'), ...row.confusionMatrix.classes,
           ...(row.confusionMatrix.abstained ? [t('Abstention', 'Abstained')] : [])],
           row.confusionMatrix.cells.map((line, n) => [row.confusionMatrix.classes[n], ...line,
@@ -223,7 +227,7 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
         matrixTable([t('Classe', 'Class'), t('Précision', 'Precision'), t('Rappel', 'Recall'), 'F1', 'N'],
           row.perClass.map((entry) => [entry.name, entry.precision === null ? unavailable : percent(entry.precision),
             entry.recall === null ? unavailable : percent(entry.recall), entry.f1 === null ? unavailable : percent(entry.f1), entry.support])));
-      if (row.limitations.smallSample || row.limitations.sparseClasses.length)
+      if (row.limitations.smallSample || row.limitations.sparseClasses?.length)
         detail.append(el('p', t('Échantillon trop réduit pour une conclusion générale.',
           'The sample is too small for a general conclusion.')));
       reportView.append(detail);

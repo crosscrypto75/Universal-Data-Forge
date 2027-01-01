@@ -8,8 +8,13 @@ import { referenceVault } from './blind-vault.mjs';
 import { inferVisionBlind, visionProtocol, visionAbstentionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { visionFeature } from './torch-vision.mjs';
 import { inferBlind, protocol } from './blind-inference.mjs';
+import { inferLanguageBlind, languageBlindStatus, languageProtocol } from './language-blind.mjs';
+import { authorizeLanguageTest } from './language-blind-vault.mjs';
+import { languageAdapter } from './language-engine.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const matchingLanguageRuntime = (actual, recorded) => actual && recorded &&
+  Object.keys(actual).every((key) => actual[key] === recorded[key]);
 
 async function missing(fn) {
   try { return await fn(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -82,28 +87,32 @@ export function blindEvaluation(dataDir, library, training) {
     const runs = await training.list();
     const vision = runs.some((run) => run.status === 'complete' && run.engine === visionProtocol.engine)
       ? await visionBlindStatus() : null;
+    const text = runs.some((run) => run.status === 'complete' && run.engine === languageProtocol.engine)
+      ? await languageBlindStatus() : null;
     return runs.filter((run) => run.status === 'complete' && run.artifact?.sha256 &&
-      ((run.engine === protocol.engine && run.engineVersion === protocol.engineVersion) ||
+      ((run.engine === languageProtocol.engine && run.engineVersion === languageProtocol.engineVersion &&
+        matchingLanguageRuntime(text, run.runtime)) ||
+      (run.engine === protocol.engine && run.engineVersion === protocol.engineVersion) ||
       (vision && run.engine === visionProtocol.engine && run.engineVersion === visionProtocol.engineVersion &&
         (run.config?.abstentionTarget == null || run.metrics.at(-1)?.validation.confidencePolicy?.status === 'selected'))))
       .map((run) => ({
         id: run.id, folder: run.folder, classes: run.classes,
         engine: run.engine, sha256: run.artifact.sha256, splitId: run.splitId,
         datasetVersion: run.datasetVersion, finishedAt: run.finishedAt,
-        protocolId: run.engine === visionProtocol.engine
+        protocolId: run.engine === languageProtocol.engine ? languageProtocol.id : run.engine === visionProtocol.engine
           ? (run.metrics.at(-1)?.validation.confidencePolicy?.status === 'selected' ? visionAbstentionProtocol.id : visionProtocol.id)
           : protocol.id,
       }));
   }
 
-  async function execute(ticket, model, session, vision) {
+  async function execute(ticket, model, session, vision, language) {
     const { run, controller } = ticket;
     const outcome = {};
     const started = performance.now();
     try {
       const options = { inputs: session.inputs(), signal: controller.signal,
         onProgress: (completed) => { run.completed = completed; } };
-      const observed = vision
+      const observed = language ? await inferLanguageBlind({ ...options, ...language }) : vision
         ? await inferVisionBlind({ ...options, model, ...vision })
         : await inferBlind({ ...options, weights: model.weights, outputs: model.classes.length });
       outcome.metrics = session.finish(observed.predictions);
@@ -123,10 +132,43 @@ export function blindEvaluation(dataDir, library, training) {
     return final;
   }
 
+  async function prepareLanguage(input, trained) {
+    const runtime = await languageBlindStatus();
+    check(runtime, 'Restricted text inference is unavailable');
+    check(matchingLanguageRuntime(runtime, trained.runtime), 'The recorded language runtime is unavailable in the sandbox');
+    check(trained.engineVersion === languageProtocol.engineVersion && trained.base?.architecture === 'gpt2' &&
+      trained.checkpoint?.epoch === trained.completedEpoch && trained.completedEpoch === trained.config?.epochs &&
+      trained.checkpoint.sha256 === trained.artifact.sha256, 'LoRA checkpoint lineage is incompatible');
+    const base = await training.verifyTextBase(trained.base.id);
+    check(base.item.sha256 === trained.base.sha256, 'Language base fingerprint changed');
+    const artifact = await training.artifact(trained.id, 'model');
+    const checkpoint = await training.artifact(trained.id, 'checkpoint', trained.completedEpoch);
+    check(artifact.bytes.equals(checkpoint.bytes), 'LoRA adapter does not match its final checkpoint');
+    const size = artifact.bytes.length >= 8 ? Number(artifact.bytes.readBigUInt64LE()) : 0;
+    check(size > 0 && size <= Math.min(256 * 1024, artifact.bytes.length - 8), 'Invalid LoRA Safetensors header');
+    const header = JSON.parse(artifact.bytes.subarray(8, 8 + size));
+    const config = languageAdapter.settings(trained.config, base.item);
+    const saved = JSON.parse(header.__metadata__?.ufd_lora ?? '{}');
+    check(header.__metadata__?.ufd_base === base.item.sha256 && Object.keys(saved).length === Object.keys(config).length &&
+      Object.keys(config).every((key) => JSON.stringify(config[key]) === JSON.stringify(saved[key])),
+    'LoRA adapter metadata does not match its recorded base and settings');
+    const session = await authorizeLanguageTest(library, input.folder, trained);
+    const identity = { ...languageProtocol, context: config.context, runtime, sandbox: 'bubblewrap-cpu',
+      baseSha256: base.item.sha256, splitId: session.splitId, datasetVersion: session.datasetVersion,
+      referenceSha256: session.referenceSha256 };
+    const language = { base, config, artifact: artifact.bytes, artifactSha256: trained.artifact.sha256 };
+    return { trained, session, identity, language, comparisonId: sha(JSON.stringify(identity)) };
+  }
+
   async function prepare(input) {
     check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
       'Confirm the model fingerprint');
     const trained = await training.get(input.modelId);
+    if (trained.engine === languageProtocol.engine) {
+      check(trained.status === 'complete' && trained.artifact?.sha256 === input.modelSha256,
+        'Choose a completed, compatible LoRA model and confirm its fingerprint');
+      return prepareLanguage(input, trained);
+    }
     let profile = trained.engine === visionProtocol.engine ? visionProtocol : protocol;
     check(trained.status === 'complete' && trained.engine === profile.engine &&
       trained.engineVersion === profile.engineVersion && trained.artifact?.sha256 === input.modelSha256,
@@ -208,7 +250,7 @@ export function blindEvaluation(dataDir, library, training) {
     const ticket = { controller: new AbortController() };
     active = ticket;
     try {
-      const { trained, model, session, identity, comparisonId, vision } = await prepare(input);
+      const { trained, model, session, identity, comparisonId, vision, language } = await prepare(input);
       const run = {
         schemaVersion: 1, id: randomUUID(), status: 'running', startedAt: new Date().toISOString(),
         folder: session.folder, protocol: identity, comparisonId,
@@ -218,7 +260,7 @@ export function blindEvaluation(dataDir, library, training) {
       };
       ticket.run = run;
       await save(run);
-      ticket.task = execute(ticket, model, session, vision).catch((error) => ({ ...run, status: 'failed',
+      ticket.task = execute(ticket, model, session, vision, language).catch((error) => ({ ...run, status: 'failed',
         error: 'Could not persist evaluation history: ' + (error.code ?? 'storage error') }));
       return structuredClone(run);
     } catch (error) {

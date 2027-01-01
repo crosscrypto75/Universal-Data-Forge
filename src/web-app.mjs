@@ -166,6 +166,9 @@ export function createUfdServer({
         if (req.method === 'GET') return json(res, 200, await benchmarks.list());
         if (req.method === 'POST') return json(res, 202, await benchmarks.start(await body(req)));
       }
+      const benchmarkRun = /^\/api\/benchmarks\/runs\/([a-f0-9-]+)$/.exec(url.pathname);
+      if (req.method === 'GET' && benchmarkRun)
+        return json(res, 200, await benchmarks.get(benchmarkRun[1]));
       if (url.pathname === '/api/benchmarks/compare' && req.method === 'POST')
         return json(res, 200, await benchmarks.compare((await body(req)).ids));
       if (url.pathname === '/api/benchmarks/export' && req.method === 'POST') {

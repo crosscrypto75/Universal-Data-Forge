@@ -28,7 +28,7 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
   const modelOptions = await api('evaluation/models');
   model.add(new Option(t('Choisir un modèle', 'Choose a model'), ''));
   for (const row of modelOptions)
-    model.add(new Option([row.folder, row.classes.join(', '), row.sha256.slice(0, 12)].join(' · '), row.id));
+    model.add(new Option([row.folder, row.classes.join(', ') || row.engine, row.sha256.slice(0, 12)].join(' · '), row.id));
   if (!modelOptions.length)
     status.textContent = t('Aucun modèle local compatible avec l’évaluation à l’aveugle.',
       'No local model is compatible with blind evaluation.');
@@ -106,15 +106,23 @@ async function buildBlindView({ panel, datasets, api, el, report }) {
           t('Intervalle de Wilson à 95 % ', '95% Wilson interval ') +
             percentage(range.lower) + '–' + percentage(range.upper),
           t('Inférence moyenne ', 'Mean inference ') + m.inferenceMs.mean.toFixed(3) + ' ms',
-          m.abstentionRate === null ? t('Abstention non prise en charge', 'Abstention unsupported') :
+          m.kind === 'text-exact-match' ? t('Correspondance exacte', 'Exact match') :
+            m.abstentionRate === null ? t('Abstention non prise en charge', 'Abstention unsupported') :
             t('Abstention ', 'Abstention ') + percentage(m.abstentionRate) + ' · ' +
               t('Exactitude des réponses retenues ', 'Accuracy on accepted responses ') + percentage(m.selectiveAccuracy),
         ].join(' · ')));
-        const sparse = m.limitations.sparseClasses;
+        const sparse = m.limitations.sparseClasses ?? [];
         if (m.limitations.smallSample || sparse.length)
           article.append(el('p', t('Échantillon trop petit pour généraliser ces résultats.',
             'Sample too small to generalize these results.') + (sparse.length
             ? t(' Classes peu représentées : ', ' Sparse classes: ') + sparse.join(', ') : '')));
+        if (m.kind === 'text-exact-match') {
+          const peak = run.measurements?.peakRssBytes;
+          if (Number.isFinite(peak)) article.append(el('p', t('Pic RSS du processus ', 'Worker peak RSS ') +
+            (peak / 1024 ** 2).toFixed(1) + ' MiB'));
+          history.append(article);
+          continue;
+        }
         const detail = el('details');
         detail.dataset.id = run.id;
         detail.open = opened.has(run.id);

@@ -526,7 +526,8 @@ export function trainingService(dataDir, splits, fetchImpl) {
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, textBases: textBases.list,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview,
+    textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };
 }

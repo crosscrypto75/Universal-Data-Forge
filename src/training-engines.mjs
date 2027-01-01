@@ -145,12 +145,14 @@ export function engineRegistry() {
     adapter: (id) => adapters.get(id),
     async status(refresh = false) {
       if (refresh || !detected || Date.now() - checkedAt > 30_000) {
-        checkedAt = Date.now();
-        detected = Promise.all([observePython(), observeGpu(), languageAdapter.probe()]).then(async ([python, gpu, language]) => {
+        const observation = Promise.all([observePython(), observeGpu(), languageAdapter.probe()]).then(async ([python, gpu, language]) => {
           const vision = python.packages.torch && python.packages.torchvision && python.packages.safetensors
             ? await torchVisionAdapter.probe() : null;
           return [python, gpu, vision, language];
         });
+        checkedAt = Infinity;
+        const pending = observation.finally(() => { if (detected === pending) checkedAt = Date.now(); });
+        detected = pending;
       }
       const [python, gpu, vision, language] = await detected;
       const memory = { totalBytes: totalmem(), freeBytes: freemem() };

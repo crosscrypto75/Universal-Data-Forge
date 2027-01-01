@@ -20,6 +20,20 @@ export function isSealedDigest(state, value) {
     plan.lockedAt && plan.rows.some((row) => row.partition === 'test' && row.sha256 === value));
 }
 
+export async function readBlindFile(library, row) {
+  const file = await library.verifySnapshot(row);
+  check(file.bytes === row.bytes, 'Stored test file size differs from its locked snapshot');
+  const handle = await open(file.path, 'r');
+  const raw = Buffer.alloc(file.bytes);
+  try {
+    const stat = await handle.stat();
+    const { bytesRead } = await handle.read(raw, 0, raw.length, 0);
+    check(stat.isFile() && stat.size === file.bytes && bytesRead === file.bytes && sha(raw) === file.digest,
+      'Stored test file changed after verification');
+    return raw;
+  } finally { await handle.close(); }
+}
+
 export function referenceVault(library) {
   function inspect(state, folder, model) {
     const plan = state.splits[slot(folder)];
@@ -74,17 +88,7 @@ export function referenceVault(library) {
       folder, splitId: plan.id, datasetVersion: plan.version, referenceSha256, count: examples.length,
       async *inputs() {
         for (const { id, row } of examples) {
-          const file = await library.verifySnapshot(row);
-          // The acquired bytes and all their metadata stay on the trusted side.
-          check(file.bytes === row.bytes, 'Stored test file size differs from its locked snapshot');
-          const handle = await open(file.path, 'r');
-          const raw = Buffer.alloc(file.bytes);
-          try {
-            const stat = await handle.stat();
-            const { bytesRead } = await handle.read(raw, 0, raw.length, 0);
-            check(stat.size === file.bytes && bytesRead === file.bytes && sha(raw) === file.digest,
-              'Stored test file changed after verification');
-          } finally { await handle.close(); }
+          const raw = await readBlindFile(library, row);
           if (model.vision) {
             yield { id, bytes: raw.toString('base64') };
             continue;

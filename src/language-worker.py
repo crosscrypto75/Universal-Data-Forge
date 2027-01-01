@@ -223,12 +223,7 @@ def run(job):
     initial = parameter_digest(model)
     previous = job.get("checkpoint")
     if previous:
-        weights = load(base64.b64decode(previous["weights"], validate=True))
-        expected = get_peft_model_state_dict(model)
-        if set(weights) != set(expected) or any(value.shape != expected[key].shape or not torch.isfinite(value).all()
-                                                for key, value in weights.items()):
-            raise ValueError("Invalid LoRA checkpoint")
-        set_peft_model_state_dict(model, weights)
+        restore(model, base64.b64decode(previous["weights"], validate=True))
     if job.get("prompt") is not None:
         emit("complete", output=generate(model, tokenizer, job["prompt"], config["context"]))
         return
@@ -268,12 +263,80 @@ def run(job):
     emit("complete")
 
 
+def restore(model, raw):
+    weights = load(raw)
+    expected = get_peft_model_state_dict(model)
+    if set(weights) != set(expected) or any(value.shape != expected[key].shape
+                                            or value.dtype != expected[key].dtype
+                                            or not torch.isfinite(value).all()
+                                            for key, value in weights.items()):
+        raise ValueError("Invalid LoRA checkpoint")
+    set_peft_model_state_dict(model, weights)
+
+
+def isolation():
+    import os
+    import socket
+    # Ordinary host mounts and every non-loopback link must be absent.
+    return (os.getpid() > 1 and {name for _, name in socket.if_nameindex()} == {"lo"}
+            and all(not Path(name).exists() for name in ("/home", "/mnt", "/run", "/var", "/etc")))
+
+
+def blind():
+    import resource
+    import re
+    import time
+    if not isolation():
+        raise ValueError("Text sandbox isolation failed")
+    job = packet()
+    raw = base64.b64decode(job["adapter"], validate=True)
+    if len(raw) > 4 * 1024 ** 2 or digest(raw) != job["adapterSha256"]:
+        raise ValueError("LoRA artifact fingerprint changed")
+    model, tokenizer = initialize({"base": {"path": "/base", "item": job["base"]}, "config": job["config"]})
+    restore(model, raw)
+    emit("ready")
+    for line in iter(sys.stdin.buffer.readline, b""):
+        if len(line) > 8192:
+            raise ValueError("Oversized blind prompt")
+        sample = json.loads(line)
+        if set(sample) != {"id", "prompt"} or not re.fullmatch(r"[a-f0-9]{64}", sample["id"]):
+            raise ValueError("Invalid blind prompt packet")
+        prompt = sample["prompt"]
+        if not isinstance(prompt, str) or not prompt.strip() or len(prompt.encode("utf-8")) > 1024:
+            raise ValueError("Invalid blind prompt")
+        start = time.perf_counter_ns()
+        output = generate(model, tokenizer, prompt, job["config"]["context"])
+        elapsed = time.perf_counter_ns() - start
+        emit("prediction", id=sample["id"], output=output, elapsedNs=elapsed,
+             peakRssBytes=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024)
+
+
 try:
-    if "probe" in sys.argv[1:]:
+    if sys.argv[1:] == ["blind"]:
+        blind()
+    elif sys.argv[1:] in (["probe"], ["blind-probe"]):
+        if sys.argv[1] == "blind-probe":
+            if not isolation() or Path(sys.argv[0]).resolve() != Path("/runner.py"):
+                raise ValueError("Text sandbox isolation failed")
+            # The probe's setup supplies a real host-only canary as its sole input.
+            canary = packet()["canary"]
+            try:
+                with open(canary, "rb") as handle:
+                    handle.read(1)
+            except OSError:
+                pass
+            else:
+                raise ValueError("Host file is visible inside the text sandbox")
         model = GPT2LMHeadModel(GPT2Config(vocab_size=24, n_positions=32, n_embd=16, n_head=1, n_layer=1))
         adapted = attach(model, {"rank": 2, "alpha": 4, "dropout": 0, "targetModules": ["c_attn"]})
-        adapted(input_ids=torch.tensor([[1, 2]]), labels=torch.tensor([[1, 2]])).loss.backward()
-        print(json.dumps(runtime()), flush=True)
+        if sys.argv[1] == "blind-probe":
+            with torch.inference_mode():
+                if not torch.isfinite(adapted(input_ids=torch.tensor([[1, 2]])).logits).all():
+                    raise ValueError("CPU inference probe failed")
+            emit("probe", isolated=True, runtime=runtime())
+        else:
+            adapted(input_ids=torch.tensor([[1, 2]]), labels=torch.tensor([[1, 2]])).loss.backward()
+            print(json.dumps(runtime()), flush=True)
     else:
         run(packet())
 except Exception:

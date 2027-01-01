@@ -46,7 +46,7 @@ export const languageAdapter = {
     if (!process.env.UFD_LANGUAGE_PYTHON) return null;
     try {
       const { stdout } = await runFile(executable(), ['-I', '-B', script, 'probe'],
-        { ...options(), timeout: 90000, maxBuffer: 4096 });
+        { ...options(), timeout: 180000, maxBuffer: 4096 });
       const runtime = JSON.parse(stdout);
       return runtime?.torch && runtime?.peft && runtime?.transformers ? runtime : null;
     } catch { return null; }

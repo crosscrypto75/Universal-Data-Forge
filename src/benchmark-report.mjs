@@ -1,6 +1,7 @@
 import { check, sha } from './dataset-library.mjs';
 import { evaluationDigest } from './blind-evaluation.mjs';
 import { protocolForBlindResult } from './benchmark-registry.mjs';
+import { languageProtocol } from './language-blind.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const fraction = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1;
@@ -12,6 +13,44 @@ function measured(value, unit, estimate = false) {
   return Number.isFinite(value) && value >= 0
     ? { state: estimate ? 'estimated' : 'measured', value, unit }
     : { state: 'unavailable', value: null, unit };
+}
+
+function accuracySummary(m, sampleCount, resources = {}) {
+  const interval = m.accuracyInterval95;
+  check(interval?.method === 'Wilson' && fraction(interval.lower) && fraction(interval.upper) &&
+    interval.lower <= m.accuracy + 1e-12 && m.accuracy <= interval.upper + 1e-12, 'Invalid statistical interval');
+  const ns = m.inferenceMs;
+  check(ns && Number.isFinite(ns.total) && ns.total >= 0 && same(ns.mean, ns.total / sampleCount),
+    'Inconsistent inference timings');
+  for (const key of ['p50', 'p95'])
+    check(ns[key] === undefined || (Number.isFinite(ns[key]) && ns[key] >= 0 && ns[key] <= ns.total),
+      'Invalid inference quantile');
+  check(ns.p95 === undefined || ns.p50 === undefined || ns.p50 <= ns.p95, 'Invalid inference quantile order');
+  return {
+    accuracy: measured(m.accuracy, 'ratio'), samples: measured(sampleCount, 'count'),
+    inferenceTotalMs: measured(ns.total, 'ms'), latencyMeanMs: measured(ns.mean, 'ms'),
+    latencyP50Ms: measured(ns.p50, 'ms'), latencyP95Ms: measured(ns.p95, 'ms'),
+    evaluationWallMs: measured(resources.evaluationWallMs, 'ms'),
+    inferenceCpuMs: { ...measured(resources.inferenceCpuMs > 0 ? resources.inferenceCpuMs : null, 'ms'),
+      ...((resources.cpuResolutionLimited || resources.inferenceCpuMs === 0) ? { reason: 'below-timer-resolution' } : {}) },
+    sampledPeakRssBytes: measured(resources.sampledPeakRssBytes, 'bytes'),
+    gpuTimeMs: measured(null, 'ms'), vramBytes: measured(null, 'bytes'),
+    accuracyLower95: measured(interval.lower, 'ratio', true), accuracyUpper95: measured(interval.upper, 'ratio', true),
+  };
+}
+
+function textAggregates(run) {
+  const m = run.metrics;
+  const peak = run.measurements?.peakRssBytes;
+  check(m.kind === 'text-exact-match' && count(m.count) && m.count > 0 && m.count <= 64 &&
+    m.count === run.total && m.count === run.completed && count(m.correct) && m.correct <= m.count &&
+    same(m.accuracy, m.correct / m.count) && Number.isSafeInteger(peak) && peak > 0,
+  'Inconsistent exact-match or peak memory evidence');
+  const { sampledPeakRssBytes, ...summary } = accuracySummary(m, m.count, run.measurements);
+  return {
+    summary: { ...summary, correct: measured(m.correct, 'count'), peakRssBytes: measured(peak, 'bytes') },
+    limitations: { smallSample: m.count < 30 },
+  };
 }
 
 function aggregates(run) {
@@ -58,35 +97,17 @@ function aggregates(run) {
       m.criticalConfusion.firstAsSecond === matrix[a][b] && m.criticalConfusion.secondAsFirst === matrix[b][a],
     'Critical confusion evidence disagrees with the confusion matrix');
   }
-  const interval = m.accuracyInterval95;
-  check(interval?.method === 'Wilson' && fraction(interval.lower) && fraction(interval.upper) &&
-    interval.lower <= m.accuracy + 1e-12 && m.accuracy <= interval.upper + 1e-12, 'Invalid statistical interval');
-  const ns = m.inferenceMs;
-  check(ns && Number.isFinite(ns.total) && ns.total >= 0 && same(ns.mean, ns.total / sampleCount),
-    'Inconsistent inference timings');
-  for (const key of ['p50', 'p95'])
-    check(ns[key] === undefined || (Number.isFinite(ns[key]) && ns[key] >= 0 && ns[key] <= ns.total),
-      'Invalid inference quantile');
-  check(ns.p95 === undefined || ns.p50 === undefined || ns.p50 <= ns.p95, 'Invalid inference quantile order');
 
   const macro = (key) => {
     const values = perClass.map((row) => row[key]).filter(Number.isFinite);
     return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : null;
   };
-  const resources = run.measurements ?? {};
   const summary = {
-    accuracy: measured(m.accuracy, 'ratio'), samples: measured(sampleCount, 'count'),
+    ...accuracySummary(m, sampleCount, run.measurements),
     macroPrecision: measured(macro('precision'), 'ratio'), macroRecall: measured(macro('recall'), 'ratio'),
     macroF1: measured(macro('f1'), 'ratio'),
-    inferenceTotalMs: measured(ns.total, 'ms'), latencyMeanMs: measured(ns.mean, 'ms'),
-    latencyP50Ms: measured(ns.p50, 'ms'), latencyP95Ms: measured(ns.p95, 'ms'),
-    evaluationWallMs: measured(resources.evaluationWallMs, 'ms'),
-    inferenceCpuMs: { ...measured(resources.inferenceCpuMs > 0 ? resources.inferenceCpuMs : null, 'ms'),
-      ...((resources.cpuResolutionLimited || resources.inferenceCpuMs === 0) ? { reason: 'below-timer-resolution' } : {}) },
-    sampledPeakRssBytes: measured(resources.sampledPeakRssBytes, 'bytes'),
-    gpuTimeMs: measured(null, 'ms'), vramBytes: measured(null, 'bytes'), abstentionRate: measured(m.abstentionRate, 'ratio'),
+    abstentionRate: measured(m.abstentionRate, 'ratio'),
     selectiveAccuracy: measured(selective ? m.selectiveAccuracy : null, 'ratio'),
-    accuracyLower95: measured(interval.lower, 'ratio', true), accuracyUpper95: measured(interval.upper, 'ratio', true),
   };
   return {
     summary, confusionMatrix: { classes, cells: matrix, ...(selective ? { abstained } : {}) }, perClass,
@@ -136,7 +157,7 @@ export function comparisonReport(runs) {
       run.total === runs[0].total, 'Results use different protocol, dataset, references or sample count');
     return {
       evaluationId: run.id, finishedAt: run.finishedAt, resultSha256: run.resultSha256 ?? null,
-      ...metadata(run), ...aggregates(run),
+      ...metadata(run), ...(run.protocol.id === languageProtocol.id ? textAggregates(run) : aggregates(run)),
     };
   });
   const conditionIds = new Set(results.map((row) => row.conditions.id));
@@ -181,13 +202,13 @@ export function comparisonCsv(report) {
     const append = (section, label, prediction, key, metric) =>
       table.push([...prefix, section, label, prediction, key, metric.state, metric.value, metric.unit, metric.reason]);
     for (const [key, metric] of Object.entries(row.summary)) append('summary', '', '', key, metric);
-    for (const item of row.perClass)
+    for (const item of row.perClass ?? [])
       for (const key of ['precision', 'recall', 'f1', 'support', 'predicted'])
         append('class', item.name, '', key, measured(item[key], key === 'support' || key === 'predicted' ? 'count' : 'ratio'));
-    for (const [i, line] of row.confusionMatrix.cells.entries())
+    for (const [i, line] of (row.confusionMatrix?.cells ?? []).entries())
       for (const [j, n] of line.entries())
         append('confusion', row.confusionMatrix.classes[i], row.confusionMatrix.classes[j], 'samples', measured(n, 'count'));
-    row.confusionMatrix.abstained?.forEach((n, i) => append('abstention', row.confusionMatrix.classes[i], '', 'samples', measured(n, 'count')));
+    row.confusionMatrix?.abstained?.forEach((n, i) => append('abstention', row.confusionMatrix.classes[i], '', 'samples', measured(n, 'count')));
   }
   return table.map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n';
 }

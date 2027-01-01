@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { check } from './dataset-library.mjs';
+import { check, sha } from './dataset-library.mjs';
 import { benchmarkProtocol, benchmarkRegistry } from './benchmark-registry.mjs';
 import { comparisonReport, comparisonCsv } from './benchmark-report.mjs';
 
@@ -44,6 +44,9 @@ export function benchmarkService(dir, evaluation) {
       if (error.code !== 'ENOENT') throw error;
     }
     check(run, 'Unknown benchmark run');
+    if (run.report || run.reportSha256 || (run.status === 'complete' && run.benchmark?.domain === 'text-exact-match'))
+      check(run.report?.schemaVersion === 1 &&
+      run.reportSha256 === sha(JSON.stringify(run.report)), 'Stored benchmark report fingerprint changed');
     if (run.status === 'running') {
       run.status = 'interrupted';
       run.finishedAt = new Date().toISOString();
@@ -97,6 +100,10 @@ export function benchmarkService(dir, evaluation) {
       const report = await compare(run.evaluations);
       outcome.status = 'complete';
       outcome.comparability = report.comparability;
+      if (run.benchmark.domain === 'text-exact-match') {
+        outcome.report = report;
+        outcome.reportSha256 = sha(JSON.stringify(report));
+      }
     } catch (error) {
       outcome.status = closed ? 'interrupted' : 'failed';
       outcome.error = error.code ? 'Benchmark process or storage error (' + error.code + ')' : error.message;
