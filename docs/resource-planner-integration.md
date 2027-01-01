@@ -66,8 +66,16 @@ The verdict, headroom and risk of an assessment are computed on these same figur
 (`requiredBytes` of the CPU or a shared memory covers the host need too).
 
 An unknown device id gives `unknown` with null figures. An incomplete estimate gives null figures, and
-an unknown dataset size a null `storageBytes`. A memory type that sources contradict is `unknown`. The UFD-010 adapter
+an unknown dataset size a null `storageBytes`. A memory type that sources contradict is `unknown`;
+`shared` and `unified` name the same memory and do not contradict each other. The UFD-010 adapter
 `estimateFromResourcePlan` does not call it yet: that change belongs to UFD-010.
+
+## Recommendations
+
+Each change carries `verdictAfter`, `targets` (`[{target, verdictAfter, requiredUpperBytesAfter,
+ramBytesAfter, vramBytesAfter, savedRamBytes, savedVramBytes}]`, the figures of `deviceEstimate`) and
+`requiredUpperBytesAfter` for `requiredUpperTarget`. A saving can be zero, or negative; figures are
+null when the estimate is incomplete. Only `savedRamBytes` and `savedVramBytes` announce a saving.
 
 ## Capacities
 

@@ -121,11 +121,26 @@ const best = (list) => list.map((a) => a.verdict)
 function recommendations(workload, devices, inventory, margin, current) {
   const found = [];
   const training = workload.mode !== 'inference';
+  const before = estimateResources(workload);
+  // The same figures as the assessments and `deviceEstimate`, so a saving announced is a saving reserved.
   const evaluate = (changes) => {
     const next = { ...workload, ...changes };
     const need = estimateResources(next);
-    return { verdictAfter: best(devices.map((d) => assess(d, need, next, inventory, margin))),
-      requiredUpperBytesAfter: Math.ceil(need.device.upper * (1 + margin)) };
+    const after = devices.map((d) => assess(d, need, next, inventory, margin));
+    const targets = devices.map((d, i) => {
+      const [was, will] = [before, need].map((n) => (n.complete ? reservation(d.memory, n, margin) : null));
+      return { target: d.id, verdictAfter: after[i].verdict,
+        requiredUpperBytesAfter: will ? after[i].requiredBytes.upper : null,
+        ramBytesAfter: will?.ram ?? null, vramBytesAfter: will?.vram ?? null,
+        savedRamBytes: was && will ? was.ram - will.ram : null,
+        savedVramBytes: was && will ? was.vram - will.vram : null };
+    });
+    const verdictAfter = best(after);
+    // The top-level figure is that of the least demanding device with the best verdict.
+    const [leading] = targets.filter((t) => t.verdictAfter === verdictAfter)
+      .sort((a, b) => a.requiredUpperBytesAfter - b.requiredUpperBytesAfter);
+    return { verdictAfter, requiredUpperBytesAfter: leading?.requiredUpperBytesAfter ?? null,
+      requiredUpperTarget: leading?.target ?? null, targets };
   };
   const propose = (action, changes, note) => found.push({ action, changes,
     ...evaluate(changes), note, applied: false });

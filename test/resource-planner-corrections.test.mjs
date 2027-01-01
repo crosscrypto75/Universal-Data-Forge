@@ -144,3 +144,49 @@ test('review: incomplete estimates give no storage figure; large batches answer 
   const huge = plan(inventory([]), { ...train, batchSize: 2, gradientAccumulation: 2 ** 50 });
   assert.ok(!huge.recommendations.some((r) => r.action === 'gradient-accumulation'));
 });
+
+test('cycle 3: an announced saving is the saving actually reserved, device by device', () => {
+  for (const devices of [[], [gpu(0)], [gpu(0, 8, { memoryType: 'shared' })], [gpu(0, 8, { memoryType: undefined })]])
+    for (const workload of [{ ...light, batchSize: 4 }, { ...train, batchSize: 4 }]) {
+      const inv = inventory(devices);
+      const now = plan(inv, workload);
+      for (const advice of now.recommendations.filter((r) => r.targets && r.verdictAfter)) {
+        if (advice.action === 'select-device') continue;
+        const then = plan(inv, { ...workload, ...advice.changes });
+        for (const t of advice.targets) {
+          const [was, will] = [now, then].map((p) => deviceEstimate(p, t.target));
+          assert.equal(t.ramBytesAfter, will.ramBytes, advice.action);
+          assert.equal(t.vramBytesAfter, will.vramBytes);
+          assert.equal(t.savedRamBytes, will.ramBytes === null ? null : was.ramBytes - will.ramBytes);
+          assert.equal(t.savedVramBytes, will.vramBytes === null ? null : was.vramBytes - will.vramBytes);
+        }
+        assert.equal(advice.requiredUpperBytesAfter,
+          then.assessments.find((a) => a.target === advice.requiredUpperTarget).requiredBytes.upper);
+      }
+    }
+});
+
+test('cycle 3: shared and unified agree; either one against dedicated does not', () => {
+  const two = (a, b) => plan(mergeInventory([source({ accelerators: [gpu(0, 8, { memoryType: a })] }, 'a'),
+    source({ accelerators: [gpu(0, 8, { memoryType: b })] }, 'b')]), light);
+  for (const [a, b] of [['shared', 'unified'], ['unified', 'shared']]) {
+    assert.equal(two(a, b).assessments[1].memory, 'shared');
+    assert.deepEqual(two(a, b).contradictions, []);
+  }
+  for (const other of ['shared', 'unified'])
+    for (const [a, b] of [['dedicated', other], [other, 'dedicated']]) {
+      assert.equal(two(a, b).assessments[1].memory, 'unknown');
+      assert.equal(two(a, b).contradictions.length, 1);
+    }
+});
+
+test('cycle 3: a contradiction survives the renaming of its device by the merge', () => {
+  const named = (model, memoryType, more = {}) => [0, 1].map((i) => gpu(i, 8, { model, memoryType, ...more }));
+  const merged = mergeInventory([
+    source({ accelerators: named('NVIDIA RTX', 'shared', { level: 'declared' }) }, 'a'),
+    { source: 'b', level: 'detected', observation: { accelerators: named('RTX', 'dedicated') } }]);
+  const result = plan(merged, light);
+  assert.ok(ofKind(result).every((a) => a.memory === 'unknown'));
+  assert.ok(result.multiDevice.every((s) => ['unknown', 'not-applicable'].includes(s.verdict)));
+  assert.ok(result.contradictions.every((c) => c.field === `accelerator:${merged.accelerators[0].model.value}.memoryType`));
+});

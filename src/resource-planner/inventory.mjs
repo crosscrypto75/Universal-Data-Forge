@@ -6,6 +6,9 @@ const smaller = new Set(['totalBytes', 'availableBytes', 'virtualTotalBytes', 'v
   'physicalCores', 'logicalCores']);
 
 // Returns the fact to keep; records a conflict when sources really disagree.
+// `shared` and `unified` are two names for the host's memory.
+const sameMemory = (key, a, b) => key === 'memoryType' && [a, b].every((v) => v === 'shared' || v === 'unified');
+
 function settle(current, value, level, source, key, path, conflicts) {
   const fact = { value, level, source };
   if (!current) return fact;
@@ -14,7 +17,7 @@ function settle(current, value, level, source, key, path, conflicts) {
     ? Math.abs(value - current.value) > (key.startsWith('available') ? 0.25 : 0.05) * Math.max(value, current.value)
     : normalize(value) !== normalize(current.value);
   // Tools name devices and drivers in different notations: that is not a contradiction.
-  if (differs && !['stableId', 'driver'].includes(key)) conflicts.push({ field: path,
+  if (differs && !['stableId', 'driver'].includes(key) && !sameMemory(key, value, current.value)) conflicts.push({ field: path,
     values: [{ value: current.value, source: current.source }, { value, source }] });
   if (rank(level) !== rank(current.level)) return rank(level) > rank(current.level) ? fact : current;
   return smaller.has(key) && value < current.value ? fact : current;
@@ -76,6 +79,7 @@ export function mergeInventory(sources) {
   const { conflicts, accelerators } = inventory;
   // Strongest and most identifying sources first, so that devices are matched against them.
   const ordered = [...sources].sort((a, b) => rank(b.level) - rank(a.level) || compare(a.source, b.source));
+  const raised = new Map();
   for (const { source, level, observation } of ordered) {
     ensure(LEVELS.includes(level), 'invalid-inventory', 'level');
     const valid = validateObservation(observation);
@@ -95,11 +99,16 @@ export function mergeInventory(sources) {
       }
       taken.add(target);
       const path = `accelerator:${target.model?.value ?? device.model}`;
+      const before = conflicts.length;
       mergeInto(target, withoutImpossible(fields, path, source, conflicts), cap(claimed ?? own), source,
         path, conflicts);
+      raised.set(target, [...(raised.get(target) ?? []), ...conflicts.slice(before)]);
     }
     for (const link of valid.links ?? []) inventory.links.push({ ...link, level: cap(own), source });
   }
+  for (const [device, found] of raised)
+    for (const conflict of found)
+      conflict.field = `accelerator:${device.model.value}.${conflict.field.slice(conflict.field.lastIndexOf('.') + 1)}`;
   for (const group of ['memory', 'storage']) dropImpossible(inventory[group], group, conflicts);
   for (const device of accelerators) dropImpossible(device, `accelerator:${device.model.value}`, conflicts);
   accelerators.sort((a, b) => compare(a.model.value, b.model.value) ||
