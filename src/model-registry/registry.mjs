@@ -15,21 +15,35 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   const ports = { storage, provenance, rights, benchmarks };
   ensure(store && storage?.inspect, 'invalid-input', 'store and storage are required');
   let anchorError = null;
-  // The head last seen here, and the head the anchor is known to hold. A new instance knows neither.
+  // The newest head seen here, and the newest the anchor is known to hold. A new instance knows neither.
+  // Both only move forward, so a slow read or write cannot take back what a later one established.
   let seen;
   let confirmed;
-  // Revocations which could not be written: they still apply here, and are lost with this process.
-  const unwritten = new Map();
+  // Revocations asked for and not yet written: they apply here, and are lost with this process.
+  const unwritten = new Set();
+  const newer = (head, than) => !than || head.sequence > than.sequence;
+  const see = (head) => { if (newer(head, seen)) seen = head; };
+  const confirm = (head) => {
+    if (newer(head, confirmed)) confirmed = head;
+    if (confirmed.hash === seen?.hash) anchorError = null;
+  };
+  const headOf = (journal) => ({ sequence: journal.length, hash: journal.at(-1)?.hash ?? null });
   const now = () => new Date(clock()).toISOString();
 
   /** Detects a damaged or rewritten registry before anything is decided from it. */
   async function load() {
+    // The anchor is read first: the state read after it is never older than what it holds.
+    let anchored;
+    try { anchored = await anchor?.latest(); } catch (error) {
+      anchorError = error.message;
+      throw error;
+    }
     const state = await store.read();
-    await audit(state);
+    await audit(state, anchored);
     return state;
   }
 
-  async function audit(state) {
+  async function audit(state, anchored) {
     let previous = null;
     const heads = new Set();
     for (const [index, entry] of state.journal.entries()) {
@@ -38,11 +52,10 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
       previous = hash;
       heads.add(hash);
     }
-    const anchored = await anchor?.latest();
     ensure(!anchored || heads.has(anchored), 'history-truncated', 'the anchored entry is missing');
-    seen = previous;
-    confirmed = anchored ?? null;
-    if (confirmed === seen) anchorError = null;
+    see(headOf(state.journal));
+    const at = anchored ? state.journal.findIndex((e) => e.hash === anchored) + 1 : 0;
+    if (at || !state.journal.length) confirm({ sequence: at, hash: anchored ?? null });
     for (const r of Object.values(state.revisions)) {
       ensure(r.id === revisionId(r), 'corrupt-revision', r.id);
       // Parents exist before their children, which excludes cycles.
@@ -86,19 +99,19 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
     const result = await store.transaction(work);
     // The change is committed: a failing anchor must not make it look refused.
     try {
-      seen = (await store.read()).journal.at(-1)?.hash ?? null;
-      await anchor?.record(seen);
-      confirmed = seen;
-      anchorError = null;
+      const head = headOf((await store.read()).journal);
+      see(head);
+      await anchor?.record(head.hash);
+      confirm(head);
     } catch (error) { anchorError = error.message; }
     return result;
   }
-  const health = () => ({ anchored: Boolean(anchor) && !anchorError && seen !== undefined && confirmed === seen,
-    anchorError });
+  const held = () => seen !== undefined && confirmed?.hash === seen.hash;
+  const health = () => ({ anchored: Boolean(anchor) && !anchorError && held(), anchorError });
   /** Local history, and how far the anchor is known to vouch for it. */
   const anchoring = () => ({ state: !anchor ? 'unconfigured' : seen === undefined ? 'unknown'
-    : confirmed === seen ? 'anchored' : 'pending', localHead: seen ?? null, anchoredHead: confirmed ?? null,
-    unwrittenRevocations: [...unwritten.keys()].sort(compare) });
+    : held() && !anchorError ? 'anchored' : 'pending', localHead: seen?.hash ?? null,
+    anchoredHead: confirmed?.hash ?? null, unwrittenRevocations: [...unwritten].sort(compare) });
   /** Anchors the present history again after a failure, and records that it was done. */
   async function reanchor({ actor }) {
     await permit('register', actor);
@@ -222,15 +235,25 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   /** Everything that forbids using a revision, whatever its own record says. */
   function restrictions(state, r) {
     const found = [];
+    // Weights are revoked by a written revocation or by one still waiting to be written.
+    const pending = [...unwritten].flatMap((id) => (state.revisions[id] ? weightDigests(state.revisions[id]) : []));
+    const revokedWeights = (x) => x.artifacts.some((a) => a.sha256 &&
+      (Object.hasOwn(state.revokedDigests, a.sha256) || pending.includes(a.sha256)));
     if (r.state === 'revoked') found.push('revoked');
     if (r.state === 'archived') found.push('archived');
     // Under any role: renaming revoked weights must not bring them back.
     if (unwritten.has(r.id)) found.push('revoked');
-    if (r.artifacts.some((a) => a.sha256 && (Object.hasOwn(state.revokedDigests, a.sha256) ||
-      [...unwritten.values()].some((digests) => digests.includes(a.sha256))))) found.push('revoked-weights');
-    if (ancestorsOf(state, r).some((a) => a.state === 'revoked' || unwritten.has(a.id)))
-      found.push('ancestor-revoked');
+    if (revokedWeights(r)) found.push('revoked-weights');
+    if (blockedBy(state, r).length) found.push('ancestor-revoked');
     return [...new Set(found)];
+  }
+
+  /** Ancestors which are revoked, or whose weights are, whatever name they were revoked under. */
+  function blockedBy(state, r) {
+    const digests = new Set([...Object.keys(state.revokedDigests),
+      ...[...unwritten].flatMap((id) => (state.revisions[id] ? weightDigests(state.revisions[id]) : []))]);
+    return ancestorsOf(state, r).filter((a) => a.state === 'revoked' || unwritten.has(a.id) ||
+      a.artifacts.some((x) => x.sha256 && digests.has(x.sha256))).map((a) => a.id).sort(compare);
   }
 
   function ancestorsOf(state, r) {
@@ -364,6 +387,9 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
     const approval = revision.approvals.findLast((a) => a.policy === channel.policy && !a.void);
     ensure(approval, 'not-approved', `no approval under ${channel.policy}`);
     const assessment = await evaluate(state, revision, state.policies[channel.policy], approval.baseline);
+    // A revocation asked for while the evidence was being examined applies to this answer.
+    const since = restrictions(state, revision);
+    ensure(!since.length, 'restricted', since.join(', '));
     assertPassed(assessment);
     ensure(assessment.digest === approval.digest, 'approval-stale', 'what was approved has changed');
     const unfit = compatibility(revision, channel.constraints);
@@ -450,17 +476,17 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
   async function revoke(id, options) {
     await permitPerson('revoke', options.actor);
     words(options.reason, 'reason');
+    // Applied here from now on, so that nothing is served while the record waits to be written.
+    const already = unwritten.has(id);
+    unwritten.add(id);
     try {
       const impact = await recordRevocation(id, options);
       unwritten.delete(id);
       return impact;
     } catch (error) {
-      // A refusal of the registry itself is not a failure to write.
-      if (error.name !== 'RegistryError' || ['store-full', 'store-locked', 'corrupt-store'].includes(error.code)) {
-        const state = await store.read().catch(() => null);
-        const r = state && Object.hasOwn(state.revisions, id) ? state.revisions[id] : null;
-        if (!state || r) unwritten.set(id, r ? weightDigests(r) : []);
-      }
+      // Only a refusal of the request itself takes it back: any failure to write leaves it applied.
+      if (!already && ['not-authorised', 'invalid-input', 'unknown-revision', 'invalid-transition'].includes(error.code))
+        unwritten.delete(id);
       throw error;
     }
   }
@@ -483,13 +509,13 @@ export function createModelRegistry({ store, authority, storage, provenance, rig
     const state = await load();
     const r = get(state.revisions, id, 'unknown-revision');
     const ancestors = ancestorsOf(state, r);
-    const revokedAncestors = ancestors.filter((a) => a.state === 'revoked' || unwritten.has(a.id)).map((a) => a.id);
+    const revokedAncestors = blockedBy(state, r);
     // Four separate facts. None of them authorises a use: only resolve() answers that, at the time.
     const standingView = {
       revokedDirectly: r.state === 'revoked' || unwritten.has(r.id),
-      blockedByAncestors: revokedAncestors.sort(compare),
-      reviewRequired: [...new Set(ancestors.filter((a) => ['revoked', 'deprecated', 'archived', 'unverified']
-        .includes(a.state) || unwritten.has(a.id)).map((a) => `ancestor-${unwritten.has(a.id) ? 'revoked' : a.state}`))]
+      blockedByAncestors: revokedAncestors,
+      reviewRequired: [...new Set([...revokedAncestors.map(() => 'ancestor-revoked'), ...ancestors
+        .filter((a) => ['deprecated', 'archived', 'unverified'].includes(a.state)).map((a) => `ancestor-${a.state}`)])]
         .sort(compare),
     };
     return { ...r, standing: standingView, restrictions: restrictions(state, r), children: children(state, id),

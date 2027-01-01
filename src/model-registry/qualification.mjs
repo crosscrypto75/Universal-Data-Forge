@@ -48,7 +48,8 @@ async function results(revision, policy, ports) {
     let result;
     try { result = await ports.benchmarks.fetch(reference); } catch { result = null; }
     const p = policy.protocol;
-    const reason = !result ? 'unavailable'
+    // Anything which is not a result bound to some weights is unreadable, not "about another model".
+    const reason = !result || typeof result !== 'object' || !hex(result.artifactSha256) ? 'unavailable'
       : result.stage === 'final-test' || await ports.benchmarks.isSealed?.(result.evaluationSha256) ? 'protected-evaluation'
         : !weights.has(result.artifactSha256) ? 'another-model'
           : result.protocol?.id !== p.id || result.protocol.version !== p.version ||
@@ -93,8 +94,10 @@ export async function assess({ revision, policy, baseline, ports }) {
   const unreadable = [...own.refused, ...(reference.refused ?? [])].some((e) => e.reason === 'unavailable');
   if (unreadable) blockers.push('evidence-unavailable');
 
-  const machine = (e) => (e.result.hardware === undefined || e.result.hardware === null
-    ? null : digest(e.result.hardware));
+  // A machine is known only if something names it.
+  const machine = (e) => (['id', 'machine', 'cpu', 'gpu'].some((k) => typeof e.result.hardware?.[k] === 'string' &&
+    e.result.hardware[k].trim()) ? digest(e.result.hardware) : null);
+  const unit = (e, c) => e.result.metrics?.[c.metric]?.unit ?? null;
   /** Each measure against the baseline measured in the same conditions, never against another machine's. */
   function regression(c, values) {
     const sign = c.direction === 'higher' ? 1 : -1;
@@ -104,7 +107,7 @@ export async function assess({ revision, policy, baseline, ports }) {
       // Speed and memory only compare between runs of the same, known, machine.
       const peers = reference.usable.filter((e) => !c.hardwareBound ||
         (machine(evidence) !== null && machine(e) === machine(evidence)));
-      const before = peers.map((e) => measured(e.result, c));
+      const before = peers.map((e) => (unit(e, c) === unit(evidence, c) ? measured(e.result, c) : undefined));
       const known = before.filter((v) => v !== undefined);
       if (!known.length || known.length < before.length) unpaired = true;
       if (known.length && Math.max(...known.map((v) => v * sign)) - value * sign > c.maxRegression + 1e-12)

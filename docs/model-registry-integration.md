@@ -119,9 +119,10 @@ not undo the change.
 
 `health().anchored` is true only if the anchor is known to hold the present head: a new instance says false
 until it has read, and stays so while the head is not anchored. `anchoring()` gives `unconfigured`,
-`unknown`, `pending` or `anchored`; `reanchor` anchors again and records it.
+`unknown`, `pending` or `anchored`; `reanchor` anchors again and records it. Both tell what **this instance**
+last saw: after another instance writes, read (any operation) before relying on them.
 
-`revoke` which cannot write (full, locked or failing store) throws, and the revocation still applies **in
+A machine is known only if its `hardware` names an `id`, `machine`, `cpu` or `gpu`. `revoke` which cannot write (full, locked or failing store) throws, and the revocation still applies **in
 that instance only**, until the process ends: the host must stop what uses the model and retry.
 
 `show().standing` keeps apart `revokedDirectly`, `blockedByAncestors` and `reviewRequired`. None authorises

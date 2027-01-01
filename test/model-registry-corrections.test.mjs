@@ -118,3 +118,75 @@ test('a revocation that cannot be written still applies here, to descendants and
   await c.registry.revoke(parent.id, { ...alice, reason: 'urgent' });
   assert.deepEqual(c.registry.anchoring().unwrittenRevocations, []);
 });
+
+test('review: revoked weights block the descendants of every revision holding them', async () => {
+  const c = await setup();
+  await c.prepared();
+  const first = await c.approved('plants', 'a');
+  await c.model('copies');
+  const twin = await c.revision('copies', 'a', { content: 'plants a' });
+  const child = await c.revision('plants', 'child', { parents: [{ revisionId: twin.id, relation: 'derived-from' }] });
+  await c.registry.revoke(first.id, { ...alice, reason: 'r' });
+  const shown = await c.registry.show(child.id);
+  assert.ok(shown.restrictions.includes('ancestor-revoked'));
+  assert.deepEqual(shown.standing.blockedByAncestors, [twin.id]);
+});
+
+test('review: a slow or older anchoring never vouches for a newer head', async () => {
+  let head = null;
+  const waiting = [];
+  let hold = false;
+  const anchor = { latest: async () => head, record: async (value) => {
+    if (hold === 'fail') throw new Error('down');
+    if (hold) await new Promise((resolve) => waiting.push(resolve));
+    head = value;
+  } };
+  const c = await setup({ anchor });
+  await c.model();
+  hold = true;
+  const first = c.registry.addFamily({ id: 'f1', name: 'one' }, alice);
+  while (!waiting.length) await new Promise((resolve) => setTimeout(resolve, 5));
+  hold = 'fail';
+  await c.registry.addFamily({ id: 'f2', name: 'two' }, alice);
+  waiting[0]();
+  await first;
+  assert.equal(c.registry.health().anchored, false);
+  assert.equal(c.registry.anchoring().state, 'pending');
+});
+
+test('review: a revocation stays applied when the store or the history cannot be read', async () => {
+  const inner = memoryStore();
+  let broken = false;
+  const store = { read: async () => {
+    if (broken) throw new Error('unreadable');
+    return inner.read();
+  }, transaction: async (work) => {
+    if (broken) throw new Error('unwritable');
+    return inner.transaction(work);
+  } };
+  const c = await setup({ store });
+  await c.prepared();
+  const first = await c.approved('plants', 'a');
+  await c.model('copies');
+  const twin = await c.revision('copies', 'a', { content: 'plants a' });
+  broken = true;
+  await assert.rejects(c.registry.revoke(first.id, { ...alice, reason: 'r' }), /unreadable/);
+  broken = false;
+  assert.ok((await c.registry.show(twin.id)).restrictions.includes('revoked-weights'));
+});
+
+test('review: unreadable answers and unnamed machines never give a pass', async () => {
+  for (const garbled of [{}, 'oops', { error: 'timeout' }]) {
+    const p = await pair(latency({ max: 100 }));
+    await p.add(p.next, 50, 'A');
+    p.c.world.results.set('garbled', garbled);
+    await p.c.registry.addEvidence(p.next.id, 'garbled', alice);
+    assert.equal((await p.judge()).passed, false, JSON.stringify(garbled));
+  }
+  for (const hardware of [{}, { cpu: null, gpu: null }, 'unknown']) {
+    const p = await pair(regression);
+    for (const rev of [p.base, p.next])
+      await p.c.registry.addEvidence(rev.id, p.c.benchmark(rev, 1, { metrics: ms(5), hardware }), alice);
+    assert.equal((await p.judge()).criteria[0].outcome, 'not-measured', JSON.stringify(hardware));
+  }
+});
