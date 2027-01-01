@@ -254,3 +254,5 @@ See the [provenance and trust storage contract](provenance-integration.md). The 
 
 | Prepare a mono-validation campaign and reopen it | Functional, inactive execution | Chrome and API restart checks. No dispatch endpoint, scheduler or reservation |
 | Autonomous orchestration | Unavailable | DOT-UFD-007 A–H retained in the integration guide pending shared contracts |
+
+| Consult a saved comparison and analyze historical metrics | Functional | UFD-006 checks retention on consultation and an explicit current analyze-metrics grant for new calculations. Tests cover missing authorization, revocation and preserved signed history. The final test remains descriptive only. |

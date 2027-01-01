@@ -623,6 +623,15 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     return { run, receipt, dataset };
   }
 
+  async function metricInputs(run) {
+    check(run.provenance?.dataset, 'Historical metrics require authenticated dataset provenance');
+    const source = await splits.trainingSelection(run.folder, engines.adapter(run.engine));
+    const rows = source.rows(run.classes);
+    check(datasetBinding(source, rows).sha256 === run.provenance.dataset.sha256,
+      'Historical metrics require the recorded locked dataset version');
+    return { folder: source.folder, rows };
+  }
+
   async function publication(id) {
     const run = await get(id);
     await history?.verifiedReceipt(run);
@@ -741,7 +750,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, resourceAdvice, experimentModels, experimentContext,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, metricInputs, resourceAdvice, experimentModels, experimentContext,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

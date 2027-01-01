@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 
 export const USES = Object.freeze([
-  'consult', 'retain', 'transform', 'annotate', 'train', 'validate', 'evaluate',
+  'consult', 'retain', 'transform', 'annotate', 'train', 'validate', 'evaluate', 'analyze-metrics',
   'commercial', 'redistribute', 'remote-transfer', 'publish-model', 'infer', 'modify',
 ]);
 export const EFFECTS = Object.freeze(['grant', 'deny', 'unknown']);

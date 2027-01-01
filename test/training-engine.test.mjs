@@ -309,7 +309,10 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   assert.notEqual(anotherModel.artifact.sha256, complete.artifact.sha256);
   const recipeInput = { ids: [created.id, another.id], acceptance: [{ metric: 'accuracy', min: 0.5 }],
     hardware: { maxModelBytes: 1 }, criteria: [{ metric: 'accuracy', weight: 1 }] };
+  assert.match((await call('benchmarks/recipes', recipeInput, 400)).error, /analyze-metrics.*review-required/);
+  await call('datasets/rights', { ...attest, uses: ['analyze-metrics'] });
   const recipes = await call('benchmarks/recipes', recipeInput);
+  assert.equal(recipes.analysisRights.analysis.allowed, 6);
   assert.equal(recipes.report.protocol.stage, 'validation');
   assert.equal(recipes.report.candidates.length, 2);
   assert.ok(recipes.report.hardwareCompatibility.every((row) => row.status === 'incompatible'));
@@ -379,13 +382,33 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   await open();
   assert.deepEqual((await call('benchmarks/runs')).find((item) => item.id === batch.id), finished);
   assert.deepEqual(await call('benchmarks/compare', { ids: finished.evaluations }), report);
-  assert.deepEqual(await call('benchmarks/recipes/' + recipes.id), recipes);
+  const history = 'benchmarks/recipes/' + recipes.id;
+  const { currentRights, ...storedReport } = await call(history);
+  assert.deepEqual(storedReport, recipes);
+  assert.equal(currentRights.analysis.allowed, 6);
   const resultPath = join(dir, '.ufd-evaluation', finished.evaluations[0] + '.json');
   const saved = JSON.parse(await readFile(resultPath, 'utf8'));
-  saved.metrics.accuracy = 0;
+  const originalEvaluation = JSON.stringify(saved);
+  saved.metrics.accuracy = -1;
   await writeFile(resultPath, JSON.stringify(saved));
   const rejectedComparison = await call('benchmarks/compare', { ids: finished.evaluations }, 400);
   assert.match(rejectedComparison.error, /result fingerprint/);
+  await writeFile(resultPath, originalEvaluation);
+  await call('datasets/rights', { ...attest, uses: ['analyze-metrics'], effect: 'deny' });
+  assert.match((await call('benchmarks/recipes', recipeInput, 400)).error, /analyze-metrics.*denied/);
+  for (const action of ['compare', 'describe-final', 'export']) {
+    const input = { ids: finished.evaluations, ...(action === 'export' ? { format: 'json' } : {}) };
+    assert.match((await call('benchmarks/' + action, input, 400)).error, /analyze-metrics.*denied/);
+  }
+  const afterRevocation = await call(history);
+  assert.deepEqual(afterRevocation.analysisRights, recipes.analysisRights);
+  assert.deepEqual(afterRevocation.report, recipes.report);
+  assert.equal(afterRevocation.currentRights.analysis.denied, 6);
+  assert.equal(afterRevocation.currentRights.retained, 6);
+  const historyPath = join(dir, '.ufd-benchmarks', 'recipes', recipes.id + '.json');
+  const historyBefore = await readFile(historyPath);
+  assert.deepEqual((await call('benchmarks/runs/' + batch.id)).report, report);
+
 
   await close();
   const state = JSON.parse(await readFile(statePath, 'utf8'));
@@ -405,5 +428,10 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   assert.match((await call('training/runs/' + created.id + '/publication', undefined, 400)).error, /publish-model.*denied/);
   await call('datasets/rights', { ...attest, kind: 'mark-deletion' });
   assert.equal((await call('datasets/rights?folder=' + folder)).counts.retain.denied, sample.length);
+  assert.match((await call(history, undefined, 400)).error, /retain.*denied/);
+  assert.deepEqual(await readFile(historyPath), historyBefore);
+  const archivedBatch = (await call('benchmarks/runs')).find(({ id }) => id === batch.id);
+  assert.equal(archivedBatch.reportAccess, 'unavailable');
+  assert.equal(archivedBatch.report, undefined);
   assert.equal(digest(await readFile(trainedFile)), complete.artifact.sha256);
 });

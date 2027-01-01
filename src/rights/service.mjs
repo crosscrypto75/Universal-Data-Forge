@@ -4,7 +4,7 @@ import { check } from '../dataset-library.mjs';
 import { digest as fingerprint } from '../provenance/schema.mjs';
 import { createRightsEngine, journalEntry, subjectFromUfdRow, USES, verifyJournal } from './index.mjs';
 
-const supported = Object.freeze(['retain', 'train', 'validate', 'evaluate', 'remote-transfer',
+const supported = Object.freeze(['retain', 'train', 'validate', 'evaluate', 'analyze-metrics', 'remote-transfer',
   'redistribute', 'publish-model']);
 const digest = /^[a-f0-9]{64}$/;
 const scope = (folder) => 'folder:' + folder.toLowerCase();
@@ -93,6 +93,27 @@ export function datasetRights(library, ledger) {
     return rows.map((row) => enforce(state, folder, row, typeof use === 'function' ? use(row) : use, context));
   }
 
+  async function metricRights(scopes, { consult = false } = {}) {
+    check(scopes.length > 0 && scopes.every(({ rows }) => rows.length > 0), 'No authenticated inputs for historical metrics');
+    const state = await open(await library.state(), true);
+    const seen = new Set();
+    const subjects = [];
+    for (const { folder, rows } of scopes) for (const row of rows) {
+      const key = scope(folder) + '/' + subjectKey(row);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      subjects.push({ folder, row });
+    }
+    const retained = subjects.map(({ folder, row }) => enforce(state, folder, row, 'retain'));
+    const analysis = subjects.map(({ folder, row }) => consult ? decision(state, folder, row, 'analyze-metrics') :
+      enforce(state, folder, row, 'analyze-metrics'));
+    const outcomes = { allowed: 0, denied: 0, 'review-required': 0 };
+    for (const row of analysis) outcomes[row.outcome]++;
+    return { use: 'analyze-metrics', checkedAt: retained[0].referenceDate,
+      journalHead: state.rights?.journal.at(-1)?.hash ?? null, policy: retained[0].policy,
+      retained: retained.length, analysis: outcomes, sha256: fingerprint({ retained, analysis }) };
+  }
+
   async function record(input) {
     const folder = await library.canonical(input.folder);
     const kind = input.kind ?? 'statement';
@@ -158,5 +179,5 @@ export function datasetRights(library, ledger) {
     return { schemaVersion: 1, folder, counts };
   }
 
-  return { enforce, open, receipt, requireRows, record, status };
+  return { enforce, open, receipt, requireRows, metricRights, record, status };
 }

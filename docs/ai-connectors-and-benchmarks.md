@@ -87,3 +87,9 @@ Use one UTF-8 JSON object per model run. The proposed schema identifier is `ufd.
 Export only an allowlisted summary by explicit action. Omit endpoint secrets, local paths, private examples, prompts, answers, raw predictions and identifying sample IDs. A future consumer can filter by profession, skill, assurance and resource fit, then compare measured performance, reliability, cost and latency. Missing evidence cannot satisfy a hard requirement. No automatic transfer or dependency on Universal Harness.
 
 Before implementing a CLI adapter, check whether a permitted existing adapter can be reused behind the same contract. Extract shared code only in a separately authorized change after checking licensing, isolation and dependency boundaries. Keep compatibility through portable files and contract tests even if no library is shared.
+
+## Historical benchmark rights
+
+A new comparison, an export recomputed from prior evaluations, or a new descriptive analysis of a locked final test requires an explicit current analyze-metrics grant from UFD-006. The permission is distinct from training, validation, evaluation, inference and publication. The authority checks the recorded dataset inputs against the current rights ledger before the benchmark computes a new analysis. A signed training or analysis record is only evidence of the decision recorded at that time.
+
+Saved comparisons remain authenticated and can be consulted while the underlying evidence is eligible for retention. The comparison view shows the original analysis decision when recorded and the current analysis decision separately. When the relevant evidence can no longer be authenticated or retained, UFD refuses access to the report. This check leaves the signed history untouched. Missing proof for a legacy analysis is shown as unrecorded. A legacy batch without a saved aggregate requires current authorization to compute a new one.

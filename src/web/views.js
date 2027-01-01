@@ -285,6 +285,7 @@ if (query) {
       ['validate', t('Valider', 'Validate')], ['evaluate', t('Évaluer', 'Evaluate')],
       ['remote-transfer', t('Transférer via SSH', 'Transfer over SSH')],
       ['redistribute', t('Redistribuer le dataset', 'Redistribute dataset')],
+      ['analyze-metrics', t('Analyser les métriques historiques', 'Analyze historical metrics')],
       ['publish-model', t('Publier le modèle', 'Publish model')],
     ];
     const inputs = choices.map(([id, title]) => {

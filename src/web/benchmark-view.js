@@ -278,6 +278,13 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
           renderResults();
           selectionChanged();
         });
+      if (run.report) button(row, t('Consulter le rapport enregistré', 'View saved benchmark report'), async () => {
+        const saved = await api('benchmarks/runs/' + run.id);
+        compared = null;
+        renderReport(saved.report);
+        selectionChanged();
+      });
+      if (run.reportAccess === 'unavailable') row.append(el('p', t('Rapport archivé indisponible', 'Archived report unavailable')));
       batchHistory.append(row);
     }
     renderResults();
@@ -355,6 +362,17 @@ function buildRecipeComparison({ section, api, el, button }) {
   let options = [];
   const checked = () => [...list.querySelectorAll('input:checked')].map(({ value }) => value);
   const update = () => { compare.disabled = checked().length < 2 || checked().length > 16; };
+  function show(result) {
+    const report = renderModelComparison(result.report, el);
+    const historical = result.analysisRights;
+    const current = result.currentRights ?? historical;
+    report.append(el('p', t('Droits lors de l’analyse', 'Rights at analysis time') + ' · ' +
+      (historical?.checkedAt ?? t('non enregistrés', 'not recorded'))));
+    if (current) report.append(el('p', t('Droit d’analyse actuel', 'Current analysis right') + ' · ' +
+      (current.analysis.denied ? t('refusé', 'denied') : current.analysis['review-required'] ?
+        t('à vérifier', 'requires review') : t('autorisé', 'allowed')) + ' · ' + current.checkedAt));
+    output.replaceChildren(report);
+  }
   function addReport(id) {
     if (![...history.options].some((option) => option.value === id)) history.add(new Option(id.slice(0, 12), id));
   }
@@ -380,13 +398,13 @@ function buildRecipeComparison({ section, api, el, button }) {
       ...(modelLimit.value ? { hardware: { maxModelBytes: Math.floor(Number(modelLimit.value) * 1024 ** 2) } } : {}),
       ...(rank.checked ? { criteria: [{ metric: metric.value, weight: 1 }] } : {}) });
     addReport(result.id); history.value = result.id; reopen.disabled = false;
-    output.replaceChildren(renderModelComparison(result.report, el));
+    show(result);
   }, true);
   history.add(new Option(t('Choisir un rapport', 'Choose a report'), ''));
   pane.append(history);
   const reopen = button(pane, t('Ouvrir le rapport', 'Open report'), async () => {
     const result = await api('benchmarks/recipes/' + history.value);
-    output.replaceChildren(renderModelComparison(result.report, el));
+    show(result);
   }, true);
   history.onchange = () => { reopen.disabled = !history.value; };
   pane.append(output); section.append(pane);

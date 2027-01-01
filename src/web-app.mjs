@@ -109,7 +109,7 @@ export function createUfdServer({
     splits = splitService(library, rights),
     training = trainingService(dataDir, splits, fetchImpl, catalog.snapshot, rights, provenance),
     evaluation = blindEvaluation(dataDir, library, training, rights),
-    benchmarks = benchmarkService(dataDir, evaluation, { training, library, ledger: provenance }),
+    benchmarks = benchmarkService(dataDir, evaluation, { training, library, ledger: provenance, rights }),
     ai = aiConnections(dataDir),
     jobs = new Map(),
     searches = new Map(),
