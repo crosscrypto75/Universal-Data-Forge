@@ -5,8 +5,9 @@ nothing pushed, merged or rebased. Contract: `docs/execution-isolation-integrati
 
 ## Verdict
 
-**Not validated for Linux** (defect D1 below). Windows: usable for **trusted code only**. Nothing here is an
-independent external validation.
+Linux (through WSL2) and Windows suites pass after a third correction cycle, authorised by arbitration and limited to
+defect D1. Windows remains usable for **trusted code only**; a native Linux supervisor is not verified. Nothing here
+is an independent external validation.
 
 ## Commands
 
@@ -22,22 +23,19 @@ node demo/execution-isolation.mjs [ufd-worktrees]
 
 | Run | Tests | Pass | Fail | Skipped |
 |---|---|---|---|---|
-| Full suite with neighbours, parallel | 211 | 204 | 4 | 3 (SSH) |
-| Full suite with neighbours, serial, final code | 211 | 206 | 2 | 3 (SSH) |
+| Full suite with neighbours, parallel, after cycle 2 | 211 | 204 | 4 | 3 (SSH) |
+| Full suite with neighbours, serial, after cycle 2 | 211 | 206 | 2 | 3 (SSH) |
+| Linux suite, five runs in a row, after cycle 3 | 10 each | 10 each | 0 | 0 |
+| Full suite with neighbours, parallel, after cycle 3 | 212 | 209 | 0 | 3 (SSH) |
 
-- The 2 serial failures, and 3 of the 4 parallel ones, are D1 (a capability refused during qualification).
-- The 4th parallel failure was a racy test (it waited 30 ms instead of waiting for the launch); the test now
-  waits for the launch itself, with the same assertion.
-- Real Linux suite after the first correction cycle: 8/8. After the second: never fully green (D1).
-- Windows 10/10 and contracts 5/5 passed in both full runs. Supervision passed 28/28 in the serial run, and
-  27/28 in the parallel one (the racy test above).
+Qualification after cycle 3: 12 of 12 without an unexpected refusal, 9 of them run three at a time.
 
 ## What was actually executed
 
 | Feature | Status |
 |---|---|
 | Windows: tree kill inside the job, wall time, environment, process count, memory, CPU rate | real |
-| Linux: files, network, devices, containment, environment, limits, tree kill | real, through WSL2, **subject to D1** |
+| Linux: files, network, devices, containment, environment, limits, tree kill | real, through WSL2 |
 | Policy, states, restart, release, journal | real code; adapter and authority simulated |
 | UFD-014 binding, release and probe; UFD-013 real CPU engine; UFD-011 orchestrator; UFD-007 ledger | real modules, Windows sandboxes |
 | Training inside the sandbox | simulated training, real process |
@@ -47,8 +45,8 @@ node demo/execution-isolation.mjs [ufd-worktrees]
 ## Reviews and defects
 
 One technical review and one targeted counter-review, by a second agent distinct from the developer. Two
-correction cycles, the maximum allowed. The corrections of the second cycle are covered by regression tests but
-were **not** reviewed again.
+correction cycles, then a third one authorised by arbitration for D1 only. The corrections of the second and third
+cycles are covered by regression tests but were **not** reviewed again.
 
 | # | Defect found before delivery | State |
 |---|---|---|
@@ -69,7 +67,7 @@ were **not** reviewed again.
 | N3 | Restart needed `prepare` again without any environment | fixed |
 | N4 | Reloading an instance leaked a reservation | fixed |
 | N5 | Linux host launched without `go`; values left on disk | fixed |
-| N6 | Program output possibly unread when the exit was reported | changed; **this change causes D1** |
+| N6 | Program output possibly unread when the exit was reported | fixed; that change exposed D1 |
 | S | Containment claimed with a shared network (suspected) | fixed by requiring network denial |
 
 Found by the developer while building, all fixed: wrong milliseconds from `date`; Windows host killed with its
@@ -81,25 +79,25 @@ policy tests only (the reproducer starts a process outside any sandbox). The rev
 outside the repository in `ufd-worktrees/ufd-015-review-reproducers/` (they use absolute paths; `r2-escape.mjs`
 leaves a process to kill).
 
+## Defect D1, fixed in cycle 3
+
+A very short run could leave the host script's reader alive after its directory was removed; its error message went
+into the program's output, and a capability was then refused. Reproducer: the test `the output of short runs is the
+program output only`, which failed before the fix. Fix: `kill -9` then `wait` the reader, and leave it silently when
+the directory is gone.
+
 ## Residual defects
 
-**D1 (blocks Linux validation).** When a probe is very short, the host script's reader can run after the
-temporary directory is removed and print `cannot create /tmp/ufd-host.…` into the program's output. Since N6,
-that noise is read with the output, so the comparison fails and a capability is reported unavailable. It refuses
-wrongly; no case was seen where it allows wrongly. It also means program output can carry a stray line.
-Proposed fix, tried on a scratch copy only, not applied: in `linux-bwrap-host.sh`, `kill -9` then `wait` the
-reader, and leave the reader when the directory is gone. On the copy, 11 of 12 qualifications had no failure
-(9 of them run three at a time).
-
-**D2.** The 12th one: on a cold WSL start one probe did not run (`probe-not-run`). The result is cached for the
-life of the adapter, so one slow start can refuse executions until restart.
+**D2.** Seen once, on a scratch copy and a cold WSL start: one probe did not run (`probe-not-run`). Not addressed.
+The qualification result is cached for the life of the adapter, so one slow start can refuse executions until
+restart.
 
 **Minor.** A Windows program started with only `SystemRoot` may create a literal `%SystemDrive%` folder in its
-working directory. Qualification takes 15 to 30 s on this host, and the first Windows launch about 20 s.
+working directory. Qualification takes 10 to 30 s on this host, and the first Windows launch about 20 s.
 
 ## Integration (Codex)
 
-1. Do not enable the Linux adapter before D1 is fixed and the Linux suite passes repeatedly on the target host.
+1. Run the Linux suite repeatedly on the target host before enabling the Linux adapter (see also D2).
 2. One supervisor per `dataDir`, outside every read or write root of the policy.
 3. Give UFD-011/013 a neutral resource budget: the adapters take their own UFD-014 reservation.
 4. Extend the engine interfaces to carry owner, token, fence, architecture and model; then drop that workaround.
@@ -108,5 +106,5 @@ working directory. Qualification takes 15 to 30 s on this host, and the first Wi
 
 ## For Dot
 
-D1 first; then `effective()` in `policy.mjs`, restart reconciliation in `manager.mjs`, the protocol of both host
+The second and third cycles first (not reviewed); then `effective()` in `policy.mjs`, restart reconciliation in `manager.mjs`, the protocol of both host
 scripts, and the Windows trust boundary.

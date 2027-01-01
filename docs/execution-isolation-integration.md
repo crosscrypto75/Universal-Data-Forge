@@ -131,7 +131,6 @@ trust.
 - Linux native, without a run of `test/execution-isolation-linux.test.mjs` on that host (only WSL2 was used,
   with a Windows supervisor).
 - GPU workloads.
-- Linux at all, until defect D1 of `docs/handoff-uh-ufd-015.md` is fixed (capabilities are refused at random).
 - A need to bound physical memory of the whole tree, CPU share or disk writes on Linux (needs cgroups v2
   delegation), or to filter system calls (no seccomp filter is installed).
 - No authentication of operators; no periodic `reconcile` is scheduled by the module.
