@@ -25,7 +25,7 @@ export const wallBudgetExceeded = new Error('Compute wall-clock budget exceeded'
 export function computeRegistry({ storagePath, engineStatus } = {}) {
   let localInventory;
   return {
-    async advice({ providerId, workload, safetyMargin }, { approved, remoteInventory }) {
+    async advice({ providerId, workload, safetyMargin }, { approved, remoteInventory, includePrivate = false }) {
       let snapshot;
       if (providerId === 'local') {
         if (!localInventory || Date.now() - localInventory.at >= 30_000) {
@@ -39,6 +39,7 @@ export function computeRegistry({ storagePath, engineStatus } = {}) {
         snapshot = { inventory: fromRemoteInventory(remoteInventory), providers: [] };
       }
       const { inventory } = snapshot;
+      if (includePrivate) return { inventory, approvedResources: approved };
       const plan = workload ? planResources({ inventory, workload, safetyMargin }) : null;
       const accelerators = inventory.accelerators.map(({ stableId, poolId, ...facts }) => facts);
       const { poolId, ...memory } = inventory.memory;

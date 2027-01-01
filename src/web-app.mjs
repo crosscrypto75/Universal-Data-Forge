@@ -3,6 +3,7 @@ import { aiConnections } from './ai-connections.mjs';
 import { blindEvaluation } from './blind-evaluation.mjs';
 import { isSealedDigest } from './blind-vault.mjs';
 import { trainingService } from './training-service.mjs';
+import { experimentService } from './experiment-service.mjs';
 import { splitService } from './dataset-splits.mjs';
 import { annotationService } from './dataset-annotations.mjs';
 import { datasetLibrary } from './dataset-library.mjs';
@@ -43,6 +44,7 @@ const styles = await asset('style.css'),
     (await asset('local.js')) +
     '\n' +
     (await asset('dataset-library.js')) + '\n' +
+    (await asset('experiment-view.js')) + '\n' +
     (await asset('training-view.js')) + '\n' +
     (await asset('ai-connections-view.js')) + '\n' +
     (await asset('blind-view.js')) + '\n' +
@@ -129,6 +131,7 @@ export function createUfdServer({
   // Recover interrupted publications before serving import or quality requests.
   void bulk.prepare().catch(() => {});
   const quality = datasetQuality(library, { dataDir });
+  const experiments = experimentService({ library, training, ledger: provenance, quality });
   async function importZip(req, res, params) {
     await bulk.prepare();
     const size = Number(req.headers['content-length']);
@@ -263,6 +266,17 @@ export function createUfdServer({
         if (url.pathname === '/api/ai/infer') return json(res, 200, await ai.infer(await body(req, 16384)));
         if (url.pathname === '/api/ai/cancel') return json(res, 200, ai.cancel());
       }
+      if (url.pathname === '/api/experiments/options' && req.method === 'GET')
+        return json(res, 200, await experiments.options());
+      if (url.pathname === '/api/experiments' && req.method === 'GET')
+        return json(res, 200, await experiments.list());
+      if (url.pathname === '/api/experiments' && req.method === 'POST')
+        return json(res, 201, await experiments.create(await body(req)));
+      const campaign = /^\/api\/experiments\/([a-f0-9-]+)(?:\/(approve))?$/.exec(url.pathname);
+      if (campaign && !campaign[2] && req.method === 'GET')
+        return json(res, 200, await experiments.get(campaign[1]));
+      if (campaign?.[2] === 'approve' && req.method === 'POST')
+        return json(res, 200, await experiments.approve(campaign[1], await body(req)));
       if (url.pathname === '/api/compute/inventory' && req.method === 'GET')
         return json(res, 200, await training.resourceAdvice({ providerId: url.searchParams.get('provider') ?? 'local' }));
       if (url.pathname === '/api/compute/plan' && req.method === 'POST') {
@@ -835,7 +849,7 @@ export function createUfdServer({
       }
       json(
         res,
-        e instanceof SyntaxError || e instanceof InputError || ['PlannerError', 'ComparisonError'].includes(e.name) || e.message === 'unknownTaxon'
+        e instanceof SyntaxError || e instanceof InputError || ['PlannerError', 'ComparisonError', 'ExperimentError'].includes(e.name) || e.message === 'unknownTaxon'
           ? 400
           : 500,
         {

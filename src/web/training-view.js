@@ -10,6 +10,7 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
   note.setAttribute('role', 'status');
   section.append(resources, engines, note, form, jobs);
   buildResourceAdvice({ section, api, el, button });
+  buildExperimentPlans({ section, api, el, button });
 
   const control = (name, node) => {
     const label = el('label', name + ' ');

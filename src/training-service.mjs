@@ -193,14 +193,68 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     })) };
   }
 
-  async function resourceAdvice(input = {}) {
+  async function resourceAdvice(input = {}, includePrivate = false) {
     const { providerId = 'local', workload, safetyMargin } = input;
     check(['local', sshProviderId].includes(providerId), 'Choose a supported compute provider');
     const { providers } = await computeProviders();
     const approved = providers.find(({ id }) => id === providerId).resources;
     const remoteInventory = providerId === sshProviderId ? await ssh.inventory() : null;
     await mkdir(dataDir, { recursive: true });
-    return compute.advice({ providerId, workload, safetyMargin }, { approved, remoteInventory });
+    return compute.advice({ providerId, workload, safetyMargin }, { approved, remoteInventory, includePrivate });
+  }
+
+  async function experimentModels() {
+    const { engines: status } = await engines.status();
+    const runnable = status.filter((engine) => engine.runnable);
+    const result = [];
+    for (const engine of runnable) {
+      const adapter = engines.adapter(engine.id);
+      if (adapter.needsWeights) for (const base of await weights.list()) {
+        if (base.cached) result.push({ engine: engine.id, id: base.id, revision: base.revision, sha256: base.sha256 });
+      } else if (adapter.language) for (const base of await textBases.list()) {
+        if (!base.unavailable) result.push({ engine: engine.id, id: base.id, revision: base.revision, sha256: base.sha256 });
+      } else if (engine.id === 'ufd-cpu-png') result.push({ engine: engine.id, id: engine.id, revision: String(engine.version) });
+    }
+    return result;
+  }
+
+  async function experimentContext(input) {
+    const model = (await experimentModels()).find((item) => item.id === input.modelId && item.engine === input.engine &&
+      item.revision === input.revision && (item.sha256 ?? null) === (input.modelSha256 ?? null));
+    check(model, 'Select an available model and its exact revision');
+    const adapter = engines.adapter(model.engine);
+    const source = await splits.trainingSelection(input.folder, adapter);
+    check(input.splitId === source.splitId && input.datasetVersion === source.datasetVersion, 'Confirm the locked dataset version');
+    const classes = adapter.language ? [] : (input.classes ?? source.classes.filter((row) => row.train && row.validation).map(({ name }) => name));
+    check(Array.isArray(classes) && classes.every((name) => source.classes.some((row) => row.name === name)), 'Unknown training class');
+    const rows = source.rows(classes);
+    const binding = datasetBinding(source, rows);
+    check(binding.partitions.every(({ count }) => count), 'Training and validation require compatible files');
+    const base = adapter.language ? (await textBases.verified(model.id)).item : null;
+    if (adapter.needsWeights) await weights.verified(model.id);
+    let receipt;
+    try { receipt = await rights.receipt(source.folder, rows, false, true); }
+    catch (error) {
+      if (!error.message.startsWith('Dataset rights require review for')) throw error;
+      return { model, source, rows, classes, binding, rights: 'denied' };
+    }
+    return { model, source, rows, classes, binding, receipt, rights: 'allowed',
+      family: adapter.language ? 'language' : model.engine,
+      validate(config) {
+        const value = base ? adapter.settings(config, base) : settings(config, adapter.needsWeights);
+        check(!adapter.maxBatch || value.batchSize <= adapter.maxBatch, 'Batch size exceeds the engine limit');
+        if (!base) checkedClasses(source, classes, adapter, value);
+        return value;
+      },
+      workload(config) {
+        const parameters = base?.parameters ?? (adapter.needsWeights ? 11_689_512 : classes.length * (adapter.features + 1));
+        const head = adapter.needsWeights ? (512 + 1) * classes.length : parameters;
+        return { mode: base ? 'lora' : 'head-training', parameters, weightPrecision: 'fp32',
+          batchSize: config.batchSize, datasetBytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+          ...(base ? { contextLength: config.context, loraRank: config.rank } :
+          { trainableParameters: head, ...(adapter.needsWeights ? { imageSize: config.inputSize } :
+            { activationBytesPerSample: adapter.features * 8 }) }) };
+      } };
   }
 
   async function allocationFor(request, device, stored) {
@@ -687,7 +741,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, resourceAdvice,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, resourceAdvice, experimentModels, experimentContext,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };

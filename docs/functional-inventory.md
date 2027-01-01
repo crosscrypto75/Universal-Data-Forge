@@ -243,3 +243,11 @@ See the [provenance and trust storage contract](provenance-integration.md). The 
 - Comparison can group authenticated training recipes on validation data, apply scientific or hardware criteria independently and reopen signed reports. Final-test reporting remains descriptive. See the [comparison contract](model-comparison-integration.md).
 - UFD-010 consumes the per-device estimate from the corresponding snapshot. UFD-011 orchestrates using that contract. UFD-014 controls transactional reservations, and UFD-015 applies execution and isolation limits. None of these future stages is enabled by these changes.
 - UFD-012 and UFD-013 retain the existing [UFD-006 rights contract](rights-integration.md) and [UFD-007 provenance contract](provenance-integration.md), including stable model revisions and verified artifact fingerprints. A benchmark rank supplies neither permission nor promotion.
+
+## Experiment planning
+
+| Operation | Status | Evidence |
+| --- | --- | --- |
+| Create, review, approve and reopen a signed experiment plan | Functional | Training API fixture with a locked split and CPU model, including wrong revision and fingerprint refusals, current rights and reopening after server restart |
+| Estimate on an explicitly selected device | Advisory | B009-X1/X2 with the integrated UFD-009 resource planner, retaining the device, inventory identifier, memory type and uncertainty |
+| Interpret a provider observation and propose stopping | Consultative library | Tests for unbound and foreign observations and for validation other than the approved split |

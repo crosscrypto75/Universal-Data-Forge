@@ -141,6 +141,16 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
 
   for (const file of sample.filter((item) => item.partition === 'test'))
     await writeFile(join(dir, '.ufd-objects', file.digest), 'The held-out partition must never be read.');
+  const planOptions = await call('experiments/options');
+  assert.equal(planOptions.datasets[0].splitId, draft.id);
+  const cpu = planOptions.models.find(({ id }) => id === 'ufd-cpu-png');
+  const proposal = { folder, splitId: draft.id, datasetVersion: draft.version, modelId: cpu.id, engine: cpu.engine,
+    revision: cpu.revision, providerId: 'local', device: 'cpu', protocol: 'validation/v1', objective: 'Fixture CPU plan',
+    space: { epochs: { type: 'int', values: [2, 4] } }, strategy: { type: 'grid' }, seeds: [17, 31],
+    hardware: { maxRamBytes: 2 ** 33, storageBytes: 2 ** 33 }, budgets: { maxExperiments: 4,
+      maxExperimentSeconds: 120, maxCampaignSeconds: 480, maxConcurrent: 1, maxCost: { amount: 0, currency: 'EUR' } } };
+  await call('experiments', { ...proposal, datasetVersion: 'unapproved' }, 400);
+  await call('experiments', proposal, 400);
   const selection = await call('training/selection?folder=' + folder);
   assert.deepEqual(selection.classes, categories.map((name) => ({ name, train: 2, validation: 1 })));
   assert.ok(!JSON.stringify(selection).includes('withheld-'));
@@ -163,6 +173,19 @@ test('local CPU training and blind evaluation preserve the locked holdout, versi
   const attest = { folder, all: true, confirmed: true, reference: 'Synthetic fixtures owned by test operator', effect: 'grant' };
   await call('datasets/rights', { ...attest, proof: 'license-claim', uses: ['train'] }, 400);
   const grant = await call('datasets/rights', { ...attest, uses: ['train', 'validate', 'publish-model'] });
+  const planned = await call('experiments', proposal, 201);
+  const experimentPath = 'experiments/' + planned.id;
+  assert.equal(planned.plan.experiments.length, 4);
+  assert.deepEqual(planned.plan.experiments.map(({ estimate }) => [estimate.device, estimate.inventoryId]),
+    Array(4).fill(['cpu', planned.inventory.id]));
+  assert.ok(!JSON.stringify(planned).includes('withheld-'));
+  await call(experimentPath + '/approve', { confirmed: true, planFingerprint: 'wrong' }, 400);
+  const approved = await call(experimentPath + '/approve', { confirmed: true, planFingerprint: planned.plan.planFingerprint,
+    approves: planned.plan.approvalRequired });
+  assert.equal(approved.frozen, planned.plan.planFingerprint);
+  await close(); await open();
+  assert.deepEqual(await call(experimentPath), approved);
+  assert.deepEqual(await call('training/runs'), []);
   assert.equal(grant.affected, sample.length);
   const scope = await call('datasets/rights?folder=' + folder);
   assert.equal(scope.counts.train.allowed, sample.length);
