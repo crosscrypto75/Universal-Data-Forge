@@ -64,8 +64,9 @@ names to one setting (`ambiguous-parameter`).
 
 A run is only ever asked about, or stopped, through the engine of its attempt (same id and binding).
 Under another one it becomes `unknown` (`engine-mismatch`), keeps its reservation and cannot be
-launched again; restore the original engine to reconcile it, or a person declares it with
-`resolveUnknown(..., {notSubmitted: true})`. A run under a foreign engine gets no stop request, even
+launched again; restore the original engine to reconcile it. Use
+`resolveUnknown(..., {notSubmitted: true})` only for an attempt with **no run identifier** that is known
+never to have started: on a recorded run it releases the reservation and removes it from provenance. A run under a foreign engine gets no stop request, even
 when the store is full. Approvals given to it before this binding must be given again.
 
 `state` is `running`, `completed`, `failed`, `cancelled`, `interrupted` or `unknown`. Submission errors

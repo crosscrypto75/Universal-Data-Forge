@@ -59,13 +59,22 @@ in `experiment-orchestrator-integration.md`: exactly one validation split; engin
 approval; `store-full` and `store-nearly-full`. One existing test setup now declares the served
 architecture, its assertions unchanged. Tests with `UFD_SIBLINGS`: 217 passed, 0 failed, 3 skipped.
 
-Open after the second and last allowed cycle:
+Third cycle (authorised exceptionally): commit `7442a06`. Another engine is not asked about a run
+after `recover()`, a full store also stops `unknown` runs, and the receipt carries the architecture
+version. Tests after it: 220 passed, 0 failed, 3 skipped.
 
-- **High:** after a restart on another binding, an adapter with `reliableLookup` is still asked `find`;
-  `absent` forgets the original run, which can end in two runs. `ufdTrainingEngine` is not affected
-  (`reliableLookup: false`).
-- The safe stop of a full store ignores runs recorded as `unknown`.
-- The provenance receipt keeps the architecture id, not its version.
-- Not run: the binding covers neither the target's folder, split, classes, device nor
-  `parameterNames`; `engine-mismatch` compares with the current binding and ignores a run that reports
-  no engine.
+Open, found by the third cycle's counter-review; no fourth cycle:
+
+- **High (the engine-change correction is incomplete; older behaviour):** if the process dies while a
+  checkpoint resume is being checked under another engine, the attempt is recorded with that engine
+  and the old run id is sent to it: it can adopt, then **cancel, an unrelated run**. By reading, a
+  `store-full` on the same write would do the same. Do not resume a checkpoint after changing engine.
+- **Medium:** `cancelExperiment` under another engine returns normally and keeps no cancel request; a
+  lost stop request followed by an engine round trip is not sent again (older).
+- **Medium (older):** `resolveUnknown(..., {notSubmitted: true})` on a run that has an identifier
+  releases its reservation, drops it from provenance and allows a new launch while it may still run.
+- **Medium:** safe stop requests are sequential; one that never answers blocks the others (the
+  loopback client bounds each at 60 s).
+- Not run: attempts without a stored context are treated as belonging to any engine; `ENOSPC` is not
+  `store-full` and triggers no safe stop; `recover()` stops at the first `store-full`.
+- The binding covers neither the target's folder, split, classes, device nor `parameterNames`.
