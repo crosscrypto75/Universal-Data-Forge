@@ -236,3 +236,51 @@ test('cycle 3: the receipt carries the architecture version, and none is invente
   });
   assert.equal((await runs(c))[0].environment.architectureVersion, '7');
 });
+
+test('a checkpoint resume under another engine records no attempt and never touches its runs', async () => {
+  const first = simulatedEngine();
+  first.binding = bound('x');
+  const c = await setup({ spec: { seeds: [1] }, options: { engine: first } });
+  await launch(c);
+  first.advance(1);
+  await c.orchestrator.tick();
+  await c.orchestrator.suspend(c.id, c.ids[0], alice);
+  await c.orchestrator.tick();
+  const other = simulatedEngine();
+  other.binding = bound('y');
+  await other.submit({ experimentId: 'other', config: {}, seed: 9, splits: SPLITS }, { idempotencyKey: 'unrelated' });
+  const calls = [];
+  for (const m of ['status', 'stop', 'resume', 'submit']) {
+    const original = other[m];
+    other[m] = (...args) => { calls.push(m); return original(...args); };
+  }
+  const next = createOrchestrator({ ...c.deps, engine: other });
+  await next.pause(c.id, alice);
+  await next.replacePlan(c.id, { ...c.input, ...alice });
+  await approve(next, c.id);
+  await next.start(c.id);
+  await next.resumeExperiment(c.id, c.ids[0], alice);
+  const history = structuredClone((await next.status(c.id)).experiments[0].attempts);
+  await next.tick();
+  await next.recover();
+  const held = (await next.status(c.id)).experiments[0];
+  assert.deepEqual(held.attempts, history);
+  assert.equal(held.waiting, 'engine-mismatch');
+  assert.equal(held.state, 'suspended');
+  await next.cancel(c.id, alice);
+  assert.deepEqual(calls, []);
+  assert.equal([...other.runs.values()][0].state, 'running');
+
+  // A record already written by the defective version: the latest attempt claims the other engine.
+  await c.store.transaction((s) => {
+    const x = s.campaigns[c.id].experiments[c.ids[0]];
+    x.attempts.push({ ...x.attempts[0], number: 2, closed: false, resumeOf: x.runId,
+      context: { ...x.attempts[0].context, engine: { ...x.attempts[0].context.engine, binding: bound('y') } } });
+    x.state = 'unknown';
+    s.campaigns[c.id].status = 'running';
+  });
+  await next.recover();
+  await next.tick();
+  assert.deepEqual(calls, []);
+  assert.equal((await next.status(c.id)).experiments[0].state, 'unknown');
+});

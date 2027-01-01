@@ -237,6 +237,14 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
   const sameEngine = (context) => !context || (context.engine.id === engine.id &&
     canonical(context.engine.binding) === canonical(engine.binding ?? null));
 
+  // Run identifiers mean nothing to another engine: it is neither asked nor told anything about them.
+  // A resumed run descends from earlier attempts, and every one of them must be of this engine.
+  const ours = (x) => {
+    let first = Math.max(0, x.attempts.length - 1);
+    while (first > 0 && x.attempts[first].resumeOf) first -= 1;
+    return x.attempts.slice(first).every((a) => sameEngine(a.context));
+  };
+
   function request(c, x, device) {
     return { experimentId: x.id, campaignId: c.id, architecture: x.architecture, config: x.config,
       seed: x.seed, device, splits: c.plan.splits,
@@ -294,6 +302,12 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         if (x.state === 'queued' && !list.includes(x)) x.waiting = 'dependency-not-completed';
       for (const x of [...resumable, ...list]) {
         if (held >= (engine.capabilities.maxConcurrent ?? 1)) { x.waiting = 'engine-capacity'; continue; }
+        // Refused before anything is recorded: the attempt which made the run keeps its engine's identity.
+        if ((x.state === 'suspended' || x.resumeRequested) && x.runId && !ours(x)) {
+          x.waiting = 'engine-mismatch';
+          if (!c.blocks.includes('engine-mismatch')) c.blocks.push('engine-mismatch');
+          return null;
+        }
         const result = reserve(state, c, x, limits, clock());
         if (result.blocked) { x.waiting = result.blocked; continue; }
         const resumeRun = x.state === 'suspended' || x.resumeRequested ? x.runId : null;
@@ -303,6 +317,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         x.attempts.push({ number: attempt, key, owner, pid: process.pid, device: result.reservation.device,
           context: launchContext(c),
           startedAt: new Date(clock()).toISOString(), resumeOf: resumeRun,
+          ...(resumeRun ? { resumesAttempt: x.attempts.at(-1).number } : {}),
           base: resumeRun ? { ...x.reported, total: x.elapsedSeconds ?? 0, spent: x.spent ?? 0 } : {} });
         delete x.waiting;
         delete x.resumeRequested;
@@ -315,8 +330,7 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
         }
         // Recorded before the engine is called: a crash cannot lead to a silent second launch.
         set(c, x, 'submitting', { attempt });
-        const foreign = Boolean(resumeRun) && !sameEngine(x.attempts.at(-2)?.context);
-        return { experimentId: x.id, key, resumeRun, foreign, request: request(c, x, result.reservation.device),
+        return { experimentId: x.id, key, resumeRun, request: request(c, x, result.reservation.device),
           plan: c.plan, manifest: c.manifest };
       }
       return null;
@@ -325,13 +339,12 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
     return chosen ? submit(id, chosen) : false;
   }
 
-  async function submit(id, { experimentId, key, resumeRun, foreign, request: body, plan, manifest }) {
+  async function submit(id, { experimentId, key, resumeRun, request: body, plan, manifest }) {
     inFlight.add(key);
     try {
       let outcome;
       // Nothing is sent during these checks, so their failure is never ambiguous.
       try { await checkSplits(plan, manifest); } catch { outcome = { block: 'split-authority' }; }
-      if (!outcome && foreign) outcome = { block: 'engine-mismatch' };
       if (!outcome && !resumeRun) {
         try {
           const valid = await engine.validate?.(body) ?? { ok: true };
@@ -378,9 +391,6 @@ export function createOrchestrator({ store, engine, authority, capacity = async 
       inFlight.delete(key);
     }
   }
-
-  // Run identifiers mean nothing to another engine: it is neither asked nor told anything about them.
-  const ours = (x) => sameEngine(x.attempts.at(-1)?.context);
 
   async function requestStop(id, experimentId, intent, cause) {
     const record = find(await store.read(), id);
