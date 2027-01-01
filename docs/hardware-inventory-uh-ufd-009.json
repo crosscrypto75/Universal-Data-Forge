@@ -1,0 +1,479 @@
+{
+  "inventory": {
+    "schemaVersion": 1,
+    "host": {
+      "platform": {
+        "value": "win32",
+        "level": "detected",
+        "source": "node-os"
+      },
+      "arch": {
+        "value": "x64",
+        "level": "detected",
+        "source": "node-os"
+      }
+    },
+    "cpu": {
+      "model": {
+        "value": "Intel(R) Core(TM) i5-2410M CPU @ 2.30GHz",
+        "level": "detected",
+        "source": "ufd-engine-status"
+      },
+      "architecture": {
+        "value": "x64",
+        "level": "detected",
+        "source": "node-os"
+      },
+      "logicalCores": {
+        "value": 4,
+        "level": "detected",
+        "source": "node-os"
+      },
+      "vendor": {
+        "value": "GenuineIntel",
+        "level": "detected",
+        "source": "windows-cim"
+      },
+      "physicalCores": {
+        "value": 2,
+        "level": "detected",
+        "source": "windows-cim"
+      }
+    },
+    "memory": {
+      "totalBytes": {
+        "value": 12792791040,
+        "level": "detected",
+        "source": "node-os"
+      },
+      "availableBytes": {
+        "value": 4170309632,
+        "level": "detected",
+        "source": "node-os"
+      },
+      "virtualTotalBytes": {
+        "value": 20130390016,
+        "level": "detected",
+        "source": "windows-cim"
+      },
+      "virtualAvailableBytes": {
+        "value": 7359479808,
+        "level": "detected",
+        "source": "windows-cim"
+      }
+    },
+    "accelerators": [
+      {
+        "model": {
+          "value": "GeForce GT 540M",
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "vendor": {
+          "value": "NVIDIA",
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "kind": {
+          "value": "gpu",
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "memoryType": {
+          "value": "dedicated",
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "totalBytes": {
+          "value": 1073741824,
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "availableBytes": {
+          "value": 1027604480,
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "driver": {
+          "value": "388.57",
+          "level": "detected",
+          "source": "nvidia-smi"
+        },
+        "reportedBytes": {
+          "value": 1073741824,
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "id": "accelerator-0"
+      },
+      {
+        "model": {
+          "value": "Intel(R) HD Graphics 3000",
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "vendor": {
+          "value": "Intel",
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "kind": {
+          "value": "gpu",
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "driver": {
+          "value": "9.17.10.4459",
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "reportedBytes": {
+          "value": 2210398208,
+          "level": "detected",
+          "source": "windows-cim"
+        },
+        "id": "accelerator-1"
+      }
+    ],
+    "links": [],
+    "storage": {
+      "totalBytes": {
+        "value": 255435816960,
+        "level": "detected",
+        "source": "node-os"
+      },
+      "availableBytes": {
+        "value": 28864237568,
+        "level": "detected",
+        "source": "node-os"
+      }
+    },
+    "software": {
+      "node": {
+        "value": "24.14.0",
+        "level": "detected",
+        "source": "node-os"
+      }
+    },
+    "conflicts": [],
+    "providers": [
+      {
+        "source": "node-os",
+        "status": "ok"
+      },
+      {
+        "source": "windows-cim",
+        "status": "ok"
+      },
+      {
+        "source": "nvidia-smi",
+        "status": "ok"
+      },
+      {
+        "source": "rocm-smi",
+        "status": "unavailable"
+      },
+      {
+        "source": "xpu-smi",
+        "status": "unavailable"
+      },
+      {
+        "source": "ufd-engine-status",
+        "status": "ok"
+      }
+    ]
+  },
+  "plan": {
+    "schemaVersion": 1,
+    "kind": "ufd.resource-plan",
+    "notice": "Estimates only. Fitting in memory is not guaranteed.",
+    "verdict": "compatible-with-conditions",
+    "safetyMargin": 0.15,
+    "estimate": {
+      "kind": "estimate",
+      "mode": "lora",
+      "modality": "text",
+      "components": {
+        "weights": {
+          "lower": 490000000,
+          "upper": 525000000
+        },
+        "addedWeights": {
+          "lower": 2359296,
+          "upper": 2359296
+        },
+        "gradients": {
+          "lower": 2359296,
+          "upper": 2359296
+        },
+        "optimizer": {
+          "lower": 4718592,
+          "upper": 4718592
+        },
+        "activations": {
+          "lower": 452984832,
+          "upper": 1811939328
+        },
+        "runtime": {
+          "lower": 268435456,
+          "upper": 1610612736
+        }
+      },
+      "device": {
+        "lower": 1220857472,
+        "upper": 3956989248
+      },
+      "host": {
+        "lower": 1026870912,
+        "upper": 3209354560
+      },
+      "storage": {
+        "datasetBytes": 50000000,
+        "checkpointBytes": 21233664,
+        "artifactBytes": 2359296,
+        "temporaryBytes": 7077888,
+        "totalBytes": 80670848
+      },
+      "trainableParameters": 589824,
+      "complete": true,
+      "missing": [],
+      "assumptions": [
+        "LoRA: 4 square target matrices of hiddenSize per layer",
+        "adamw optimizer assumed",
+        "transformer activations: 6 to 16 tensors of tokens x hidden per layer",
+        "upper bound keeps full attention matrices",
+        "framework and driver overhead between 256 MiB and 1.5 GiB",
+        "3 checkpoints kept"
+      ]
+    },
+    "assessments": [
+      {
+        "target": "cpu",
+        "kind": "cpu",
+        "model": "Intel(R) Core(TM) i5-2410M CPU @ 2.30GHz",
+        "verdict": "compatible-with-conditions",
+        "requiredBytes": {
+          "lower": 1220857472,
+          "upper": 4550537636
+        },
+        "totalBytes": 12792791040,
+        "availableBytes": 4170309632,
+        "worstCaseHeadroomBytes": -380228004,
+        "insufficient": [],
+        "constraints": [],
+        "conditions": [
+          "estimate-range-exceeds-available-memory",
+          "framework-not-detected"
+        ],
+        "risk": "saturation-likely"
+      },
+      {
+        "target": "accelerator-0",
+        "kind": "gpu",
+        "model": "GeForce GT 540M",
+        "verdict": "insufficient",
+        "requiredBytes": {
+          "lower": 1220857472,
+          "upper": 4550537636
+        },
+        "totalBytes": 1073741824,
+        "availableBytes": 1027604480,
+        "worstCaseHeadroomBytes": -3522933156,
+        "insufficient": [
+          "memory"
+        ],
+        "constraints": [],
+        "conditions": [
+          "compute-runtime-not-verified",
+          "precision-support-not-verified"
+        ],
+        "risk": "saturation-likely"
+      },
+      {
+        "target": "accelerator-1",
+        "kind": "gpu",
+        "model": "Intel(R) HD Graphics 3000",
+        "verdict": "unknown",
+        "requiredBytes": {
+          "lower": 1220857472,
+          "upper": 4550537636
+        },
+        "totalBytes": null,
+        "availableBytes": null,
+        "worstCaseHeadroomBytes": null,
+        "insufficient": [],
+        "constraints": [],
+        "conditions": [
+          "compute-runtime-not-verified",
+          "memory-type-unknown",
+          "precision-support-not-verified"
+        ],
+        "risk": "unknown"
+      }
+    ],
+    "multiDevice": [
+      {
+        "strategy": "data-parallel",
+        "devices": [
+          "accelerator-0",
+          "accelerator-1"
+        ],
+        "perDeviceBytes": 3508672522,
+        "smallestAvailableBytes": null,
+        "verdict": "not-applicable",
+        "reasons": [
+          "different-vendors"
+        ],
+        "conditions": [
+          "multi-device-software-not-verified",
+          "runtime-unknown",
+          "interconnect-unknown",
+          "slowest-device-sets-the-pace"
+        ]
+      },
+      {
+        "strategy": "model-parallel",
+        "devices": [
+          "accelerator-0",
+          "accelerator-1"
+        ],
+        "perDeviceBytes": 3201371141,
+        "smallestAvailableBytes": null,
+        "verdict": "not-applicable",
+        "reasons": [
+          "different-vendors"
+        ],
+        "conditions": [
+          "multi-device-software-not-verified",
+          "runtime-unknown",
+          "interconnect-unknown",
+          "slowest-device-sets-the-pace"
+        ]
+      },
+      {
+        "strategy": "tensor-parallel",
+        "devices": [
+          "accelerator-0",
+          "accelerator-1"
+        ],
+        "perDeviceBytes": 4243236255,
+        "smallestAvailableBytes": null,
+        "verdict": "not-applicable",
+        "reasons": [
+          "different-vendors",
+          "needs-identical-devices"
+        ],
+        "conditions": [
+          "multi-device-software-not-verified",
+          "runtime-unknown",
+          "interconnect-unknown",
+          "slowest-device-sets-the-pace"
+        ]
+      },
+      {
+        "strategy": "pipeline-parallel",
+        "devices": [
+          "accelerator-0",
+          "accelerator-1"
+        ],
+        "perDeviceBytes": 3201371141,
+        "smallestAvailableBytes": null,
+        "verdict": "not-applicable",
+        "reasons": [
+          "different-vendors"
+        ],
+        "conditions": [
+          "multi-device-software-not-verified",
+          "runtime-unknown",
+          "interconnect-unknown",
+          "slowest-device-sets-the-pace"
+        ]
+      },
+      {
+        "strategy": "sharding",
+        "devices": [
+          "accelerator-0",
+          "accelerator-1"
+        ],
+        "perDeviceBytes": 4546467850,
+        "smallestAvailableBytes": null,
+        "verdict": "not-applicable",
+        "reasons": [
+          "different-vendors"
+        ],
+        "conditions": [
+          "multi-device-software-not-verified",
+          "runtime-unknown",
+          "interconnect-unknown",
+          "slowest-device-sets-the-pace"
+        ]
+      }
+    ],
+    "recommendations": [
+      {
+        "action": "reduce-batch-size",
+        "changes": {
+          "batchSize": 2
+        },
+        "verdictAfter": "compatible-with-conditions",
+        "requiredUpperBytesAfter": 3508672522,
+        "note": "may change convergence or throughput",
+        "applied": false
+      },
+      {
+        "action": "gradient-accumulation",
+        "changes": {
+          "batchSize": 2,
+          "gradientAccumulation": 2
+        },
+        "verdictAfter": "compatible-with-conditions",
+        "requiredUpperBytesAfter": 3508672522,
+        "note": "keeps the effective batch; slower",
+        "applied": false
+      },
+      {
+        "action": "gradient-checkpointing",
+        "changes": {
+          "gradientCheckpointing": true
+        },
+        "verdictAfter": "compatible-with-conditions",
+        "requiredUpperBytesAfter": 3717045545,
+        "note": "trades computation for memory",
+        "applied": false
+      },
+      {
+        "action": "reduced-compute-precision",
+        "changes": {
+          "computePrecision": "bf16"
+        },
+        "verdictAfter": "compatible-with-conditions",
+        "requiredUpperBytesAfter": 3508672522,
+        "note": "numerical behaviour must be validated",
+        "applied": false
+      },
+      {
+        "action": "qlora",
+        "changes": {
+          "mode": "qlora",
+          "weightPrecision": "int4"
+        },
+        "verdictAfter": "compatible-with-conditions",
+        "requiredUpperBytesAfter": 4040225136,
+        "note": "needs a supported accelerator and library; quality must be re-evaluated",
+        "applied": false
+      },
+      {
+        "action": "select-device",
+        "targets": [
+          "cpu"
+        ],
+        "note": "choice belongs to the compute manager",
+        "applied": false
+      }
+    ],
+    "missingInformation": [
+      "inventory.accelerator-1.memory"
+    ],
+    "contradictions": []
+  }
+}

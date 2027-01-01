@@ -1,0 +1,67 @@
+# Resource planner: integration contract
+
+Module `src/resource-planner/`, entry point `index.mjs`. Node built-ins only and no import of other
+UFD modules. It advises; it never selects, reserves, configures or starts anything.
+
+## API
+
+| Function | Purpose |
+| --- | --- |
+| `discover(providers, { timeoutMs })` | run providers, merge, report each as `ok`, `unavailable`, `timeout` or `failed` |
+| `defaultProviders({ storagePath, platform, engineStatus })` | local providers for this platform |
+| `fromRemoteInventory(raw)` | strict conversion of the SSH compute agent's inventory, all `declared` |
+| `mergeInventory([{ source, level, observation }])` | merge observations of one host |
+| `estimateResources(workload)` | memory and storage ranges with assumptions and missing inputs |
+| `planResources({ inventory, workload, safetyMargin })` | verdicts per device, multi-device strategies, recommendations |
+
+A provider is `{ id, level, collect() }`. Levels are `declared`, `detected`, `verified`; an
+observation cannot claim more than its provider's level. Errors are `PlannerError` with `code`:
+`invalid-inventory`, `invalid-workload`, `command-not-allowed`, `tool-unavailable`,
+`unreadable-output`.
+
+## Observation
+
+Groups `host`, `cpu`, `memory`, `storage`, `software`, `accelerators[]`, `links[]`; see
+`validate.mjs` for the allow-list. An inventory stores each value as `{ value, level, source }` and
+each runtime or precision as `name: level`. An accelerator's `reportedBytes` is informative and
+never used as capacity. `stableId` is a truncated hash of a hardware identifier: remove it before
+publishing a report.
+
+## Workload
+
+Required `mode` (`inference`, `full-training`, `lora`, `qlora`, `head-training`), `parameters`,
+`weightPrecision`. Optional: `modality`, `trainableParameters`, `computePrecision`, `optimizer`,
+`hiddenSize`, `layers`, `heads`, `batchSize`, `gradientAccumulation`, `contextLength`, `imageSize`,
+`patchSize`, `activationBytesPerSample`, `gradientCheckpointing`, `loraRank`,
+`loraTargetsPerLayer`, `checkpointsKept`, `saveOptimizer`, `datasetBytes`, `scratchBytes`.
+
+## Verdicts
+
+Per device: `compatible-by-estimate`, `compatible-with-conditions` (read `conditions`), `unknown`,
+`insufficient` (the lower bound already exceeds a total capacity or free storage). The plan's verdict
+is the best device's. Multi-device strategies are at best conditional, or `not-applicable`.
+
+## Estimation assumptions
+
+- Weights: parameters × bytes per precision, +5%; quantized weights up to +30%.
+- Gradients: fp32 for adapters and heads, compute precision for full training.
+- Optimizer per trainable parameter: SGD 0, momentum 4, Adam/AdamW 8 bytes.
+- LoRA: `2 × rank × hidden × layers × targets` (4 targets) unless trainable parameters are given.
+- Activations (transformer shape): training 6 to 16 × tokens × hidden × layers, plus attention
+  matrices in the upper bound; inference 1 to 4 ×. Checkpointing keeps 25% to 60%. A measured
+  `activationBytesPerSample` replaces this (±30%).
+- Runtime overhead 256 MiB to 1.5 GiB on the device; host adds weights and up to 1 GiB of buffers.
+- Checkpoints: 3 by default, plus one during atomic replacement.
+- Safety margin 15% on the upper bound.
+
+These are planning heuristics. None was calibrated against measurements on this project.
+
+## Wiring for the compute manager (not done)
+
+1. Call `discover(defaultProviders({ storagePath: dataDir, engineStatus: () => engines.status() }))`.
+2. For SSH hosts, pass the agent's existing inventory to `fromRemoteInventory`. The planner never
+   connects to a host.
+3. Show `planResources` output. Selection and allocation stay with the compute manager.
+
+The existing ResNet-18 forecast in `training-service.mjs` uses measured history and remains the
+reference for that adapter.
