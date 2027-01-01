@@ -9,7 +9,7 @@ UFD modules. It plans and advises. It does not execute, stop, persist, spend or 
 | --- | --- |
 | `planCampaign({ manifest, splitAuthority, ports?, suggestions?, previous?, sealed? })` | experiments with `planned`, `deferred` or `rejected`, budget summary, `approvalRequired` |
 | `createCampaign(plan)`, `transition`, `transitionExperiment`, `confirm` | new campaign records |
-| `campaignOutcome(record)` | counts and `not-completed`, `nothing-run`, `unconfirmed`, `partial`, `all-confirmed` |
+| `campaignOutcome(record)` | counts and `not-completed`, `nothing-run`, `no-success`, `unconfirmed`, `partial`, `confirmed-with-unverified-reuse`, `all-confirmed` |
 | `evaluateStopping({ manifest, plan, results, sealed? })` | `continue`, `stop` or `human-review`, always `applied: false` |
 | `resumePlan({ record, plan, results?, maxAttempts?, sealed? })` | one action per experiment, `autoStart: false` |
 | `freezeCandidates(record, configFingerprints, event)` | candidates fixed before final evaluation |
@@ -51,8 +51,9 @@ validation splits: `ambiguous-validation`), `toProvenanceRun` (UFD-007).
 
 The planner imports nothing: the host passes `deviceEstimate`. The device id is UFD-009's (`cpu`,
 `accelerator-0`, ...) and must be listed in `hardware.devices`. An unknown id gives `unknown` with
-null figures, which require approval. The figures already carry UFD-009's margin and
-`budgets.safetyMargin` is applied again on top: the two compound, on the cautious side.
+null figures, which require approval. The RAM and VRAM figures already carry UFD-009's margin, and
+`budgets.safetyMargin` is applied again on top: the two compound, on the cautious side. Storage
+carries the planner's margin only.
 
 `completed` means that nothing is open, not that anything ran: read `campaignOutcome`.
 

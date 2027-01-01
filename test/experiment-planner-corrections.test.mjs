@@ -91,3 +91,25 @@ test('B009-X1/X2: a real UFD-009 plan gives the figures of the chosen device onl
     assert.equal(on('cpu').experiments[0].state, 'planned');
     assert.throws(() => estimateFromResourcePlan(resource, { device: 'cpu' }), { code: 'invalid-input' });
   });
+
+test('review: reused or failed work is never labelled as success, and a new attempt needs a new confirmation', () => {
+  const manifest = make({ seeds: [1, 2, 3], budgets: { ...make().budgets, maxExperiments: 3 } });
+  const first = plan(manifest);
+  const ids = first.experiments.map((x) => x.id);
+  const walk = (record, id, ...states) => states.reduce((r, s) => transitionExperiment(r, id, s, event), record);
+  const sure = (record, experimentId) =>
+    confirm(record, { experimentId, providerId: 'local', state: 'completed', at: event.at });
+  const start = (built) => advance(createCampaign(built), 'planned', 'ready', 'running');
+
+  let failed = start(first);
+  for (const id of ids) failed = walk(failed, id, 'ready', 'running', 'failed');
+  assert.equal(campaignOutcome(transition(failed, 'completed', event)).outcome, 'no-success');
+
+  const prior = plan(manifest, { previous: first.experiments.slice(0, 2).map((x) => x.fingerprint) });
+  let reused = sure(walk(start(prior), ids[2], 'ready', 'running', 'completed'), ids[2]);
+  assert.equal(campaignOutcome(transition(reused, 'completed', event)).outcome, 'confirmed-with-unverified-reuse');
+
+  let again = sure(walk(start(first), ids[0], 'ready', 'running', 'failed'), ids[0]);
+  again = walk(again, ids[0], 'ready', 'running', 'completed');
+  assert.equal(again.experiments[0].confirmed, null);
+});

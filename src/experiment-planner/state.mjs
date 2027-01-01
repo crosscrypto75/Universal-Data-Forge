@@ -57,7 +57,9 @@ export function transitionExperiment(record, id, to, event) {
     'invalid-transition', `${current.state} -> ${to}`);
   ensure(to !== 'running' || record.state === 'running', 'invalid-transition', 'campaign is not running');
   return { ...record,
-    experiments: record.experiments.map((x) => (x.id === id ? { ...x, state: to } : x)),
+    // A new attempt is not covered by what a provider confirmed about an earlier one.
+    experiments: record.experiments.map((x) => (x.id === id
+      ? { ...x, state: to, ...(to === 'ready' ? { confirmed: null } : {}) } : x)),
     history: [...record.history, { ...stamp(event), experimentId: id, from: current.state, to }] };
 }
 
@@ -90,10 +92,12 @@ export function campaignOutcome(record) {
     failed: count((x) => x.state === 'failed'),
     cancelled: count((x) => x.state === 'cancelled'),
   };
+  // A reused experiment was run before; this record holds no evidence of how it ended.
   const outcome = record.state !== 'completed' ? 'not-completed'
-    : !counts.completed ? 'nothing-run'
+    : !counts.completed ? (counts.failed || counts.cancelled ? 'no-success' : 'nothing-run')
       : counts.confirmed < counts.completed ? 'unconfirmed'
-        : counts.confirmed + counts.reused < counts.total ? 'partial' : 'all-confirmed';
+        : counts.confirmed === counts.total ? 'all-confirmed'
+          : counts.confirmed + counts.reused === counts.total ? 'confirmed-with-unverified-reuse' : 'partial';
   return { state: record.state, outcome, counts };
 }
 
