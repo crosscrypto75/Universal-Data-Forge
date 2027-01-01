@@ -50,3 +50,19 @@ evaluations.
 - Independent of UFD-005, 006 and 007. UFD-007 evaluation nodes could later feed this module.
 - Check the adapter's validation-set digest (split, dataset version, classes) against the intended
   meaning of "same evaluation set".
+
+## Corrections (CLAUDE-UFD-COR-001)
+
+Commits `b3ba1db`, `c7291b3`. Dot findings B008-01, 02, 03 corrected; B008-04 and 05 arbitrations
+applied. Contract changes are in `model-comparison-integration.md`; the sections above predate them.
+Tests: `node --test` 134 passed, 0 failed. Regressions: `test/model-comparison-corrections.test.mjs`.
+
+Residual limits:
+
+- Open, found by counter-review after the second and last allowed cycle: the UFD adapter keeps the
+  order of `targetModules`, so the same list in another order makes two candidates. Suggested fix:
+  sort before joining in `ufd-adapter.mjs`.
+- Unseeded runs that differ on any protocol metric, including a timing, are not ranked.
+- The final-test adapter has no base fingerprint, so it does not aggregate seeds.
+- A selection refuses a hardware ceiling on a metric the protocol does not collect, while the
+  descriptive report says `undetermined`.
