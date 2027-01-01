@@ -83,9 +83,12 @@ Outcomes: `satisfied`, `not-satisfied`, `not-measured`, `not-applicable`.
 
 - A mandatory criterion not satisfied or not measured rejects; so does a policy with nothing required
   applying to the model.
-- Every comparable result must pass. Results of other conditions or other files are listed as refused.
+- Every comparable result must pass, and must carry each mandatory measure in its unit (`missing-measurement`
+  otherwise). Results of other conditions or other files are listed as refused. An attached result which
+  cannot be read blocks (`evidence-unavailable`), on the candidate and on the baseline.
 - Final-test and sealed-set results are never used.
-- A regression bound needs a comparable baseline; without one it is not measured.
+- A regression bound needs a comparable baseline; without one it is not measured. With `hardwareBound`, each
+  measure is compared with the baseline of the same known machine; an unpaired one is not measured.
 - Integrity of every artifact, at least one weight digest, provenance (unless the policy says otherwise)
   and each required use are also conditions.
 
@@ -113,6 +116,16 @@ The checksum and chain are **not signatures**. Without an anchor, someone who ca
 rewrite it consistently. `ledgerAnchor` records each head in the UFD-007 ledger; the host must pass the
 **same ledger instance** as the rest of the server. A failed anchoring is reported by `health()` and does
 not undo the change.
+
+`health().anchored` is true only if the anchor is known to hold the present head: a new instance says false
+until it has read, and stays so while the head is not anchored. `anchoring()` gives `unconfigured`,
+`unknown`, `pending` or `anchored`; `reanchor` anchors again and records it.
+
+`revoke` which cannot write (full, locked or failing store) throws, and the revocation still applies **in
+that instance only**, until the process ends: the host must stop what uses the model and retry.
+
+`show().standing` keeps apart `revokedDirectly`, `blockedByAncestors` and `reviewRequired`. None authorises
+a use: only `resolve` does, at the time. A descendant is never reactivated.
 
 ## What "verified" means
 

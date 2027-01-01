@@ -89,28 +89,49 @@ export async function assess({ revision, policy, baseline, ports }) {
 
   const own = ports.benchmarks ? await results(revision, policy, ports) : { usable: [], refused: [] };
   const reference = baseline && ports.benchmarks ? await results(baseline, policy, ports) : { usable: [] };
+  // Attached evidence which cannot be read might be the unfavourable one: nothing passes without it.
+  const unreadable = [...own.refused, ...(reference.refused ?? [])].some((e) => e.reason === 'unavailable');
+  if (unreadable) blockers.push('evidence-unavailable');
+
+  const machine = (e) => (e.result.hardware === undefined || e.result.hardware === null
+    ? null : digest(e.result.hardware));
+  /** Each measure against the baseline measured in the same conditions, never against another machine's. */
+  function regression(c, values) {
+    const sign = c.direction === 'higher' ? 1 : -1;
+    let unpaired = false;
+    let worse = false;
+    for (const [evidence, value] of values) {
+      // Speed and memory only compare between runs of the same, known, machine.
+      const peers = reference.usable.filter((e) => !c.hardwareBound ||
+        (machine(evidence) !== null && machine(e) === machine(evidence)));
+      const before = peers.map((e) => measured(e.result, c));
+      const known = before.filter((v) => v !== undefined);
+      if (!known.length || known.length < before.length) unpaired = true;
+      if (known.length && Math.max(...known.map((v) => v * sign)) - value * sign > c.maxRegression + 1e-12)
+        worse = true;
+    }
+    return worse ? 'worse' : unpaired ? 'unpaired' : 'kept';
+  }
+
   const criteria = policy.criteria.map((c) => {
     const say = (outcome, detail = {}) => ({ metric: c.metric, mandatory: c.mandatory !== false, outcome, ...detail });
     // Unstated tasks do not make a criterion inapplicable.
     if (c.tasks && !revision.declared.tasks?.length) return say('not-measured', { reason: 'task-unstated' });
     if (c.tasks && !c.tasks.some((t) => revision.declared.tasks.includes(t))) return say('not-applicable');
-    const values = own.usable.map((e) => measured(e.result, c)).filter((v) => v !== undefined);
+    const pairs = own.usable.map((e) => [e, measured(e.result, c)]);
+    const present = pairs.filter(([, v]) => v !== undefined);
+    const values = present.map(([, v]) => v);
+    const missing = pairs.filter(([, v]) => v === undefined).map(([e]) => e.reference);
     if (!values.length)
       return say('not-measured', own.refused.length ? { reason: own.refused[0].reason } : {});
     // Every comparable result must pass: a favourable one cannot be picked.
     if (values.some((v) => (c.min !== undefined && v < c.min) || (c.max !== undefined && v > c.max)))
       return say('not-satisfied', { values });
-    if (c.maxRegression !== undefined) {
-      const sign = c.direction === 'higher' ? 1 : -1;
-      const hardware = (e) => digest(e.result.hardware ?? null);
-      const machines = new Set(own.usable.map(hardware));
-      // Speed and memory only compare between runs of the same machine.
-      const before = reference.usable.filter((e) => !c.hardwareBound || machines.has(hardware(e)))
-        .map((e) => measured(e.result, c)).filter((v) => v !== undefined);
-      if (!before.length) return say('not-measured', { reason: 'no-comparable-baseline' });
-      const best = Math.max(...before.map((v) => v * sign));
-      if (values.some((v) => best - v * sign > c.maxRegression + 1e-12)) return say('not-satisfied', { values });
-    }
+    const compared = c.maxRegression === undefined ? 'kept' : regression(c, present);
+    if (compared === 'worse') return say('not-satisfied', { values });
+    // A comparable result without the measure is not a success: the others cannot speak for it.
+    if (missing.length) return say('not-measured', { reason: 'missing-measurement', values, missing });
+    if (compared === 'unpaired') return say('not-measured', { reason: 'no-comparable-baseline' });
     return say('satisfied', { values });
   });
   for (const c of criteria)
