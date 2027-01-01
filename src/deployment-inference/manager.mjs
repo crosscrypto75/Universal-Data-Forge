@@ -21,7 +21,7 @@ const empty = (s) => {
 export function createDeploymentManager({ store, engines, registry, rights = denyAll.rights,
   provenance = denyAll.provenance, artifacts, resources, access, clock = Date.now, retainResults = 200,
   stopTimeoutMs = 30_000, minimumIsolation = 'restricted-process' }) {
-  ensure(store && registry?.describe && artifacts?.load && resources?.reserve && engines?.length, 'invalid-input');
+  ensure(store && registry?.describe && artifacts?.load && resources?.reserve && resources.confirm && engines?.length, 'invalid-input');
   const owner = randomUUID();
   const engineById = new Map(engines.map((e) => [e.id, e]));
   const starting = new Map();
@@ -29,6 +29,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
   // Last records seen, and refusals which hold even when nothing can be written.
   const known = new Map();
   const halted = new Set();
+  /** Instances this manager has handed to an engine and not yet seen gone. */
+  const resident = new Set();
   const barred = new Map();
   let last = null;
   const halting = new Map();
@@ -198,6 +200,22 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       revisionId: deployment.revisionId, owner, pid: process.pid, lease: null, startedBy: client, reason: null };
   };
 
+  /** Asked of the authority at the time: a record or an earlier grant does not show that capacity is held. */
+  async function holds(id, record) {
+    const lease = record?.lease;
+    if (!lease || lease.releasing || record.owner !== owner || lease.identity?.owner !== owner) return 'no';
+    const answer = await within(() => resources.confirm({ leaseId: id, owner: `inference:${id}`,
+      ramBytes: lease.ramBytes, identity: lease.identity }), stopTimeoutMs);
+    return !answer.ok ? 'unknown' : answer.value === true ? 'yes' : 'no';
+  }
+  /** The present record of an instance which may infer, or null. Anything uncertain is a no. */
+  async function accounted(id) {
+    if (await holds(id, await current(id)) !== 'yes') return null;
+    // Read again: it may have moved while the authority was answering.
+    const record = await current(id);
+    return record.lease && !record.lease.releasing && !record.stop && !halted.has(id) ? record : null;
+  }
+
   /** One load at a time for an instance, whoever asks. */
   function load(id, deployment) {
     if (!starting.has(id)) starting.set(id, prepare(id, deployment).finally(() => starting.delete(id)));
@@ -248,6 +266,7 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     if (after.verdict !== 'authorized') return cut(after.verdict, after.reasons);
     if (!permitted(engine, deployment)) return cut('denied', ['isolation']);
     measure(id).loadMs = done?.loadMs ?? null;
+    if (!await accounted(id)) return cut('unavailable', ['reservation-unconfirmed']);
     // A person's order that passed every check is what lifts a suspension.
     await change((s) => {
       const held = s.deployments[deployment.id];
@@ -300,6 +319,7 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     try {
       const files = await artifacts.load(model, engine.capabilities.maxModelBytes);
       if (halted.has(id)) return null;
+      resident.add(id);
       await engine.load(id, files, model);
     } catch (error) {
       if ((await current(id)).state !== 'loading') return null;
@@ -433,6 +453,7 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     // A stop asked for is not a stop done, and silence past the deadline says nothing.
     if (observed === 'unknown' || (unload.late && observed !== 'absent')) return doubt(id, 'stop-unconfirmed');
     if (observed !== 'absent') return current(id);
+    resident.delete(id);
     await intend();
     if (!await giveBack(id, 'engine-absent')) return doubt(id, 'release-unconfirmed');
     return (await timely(() => shift(id, ['stopping', 'unknown'], 'stopped'))) ?? current(id);
@@ -496,6 +517,14 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       return last;
     });
     const loads = [];
+    // Closed by another manager while this one still has it in its engine: taken out again.
+    await together([...resident].filter((id) => FINAL.includes(state.instances[id]?.state) && !pending.has(id))
+      .map(async (id) => {
+        const engine = engineOf(state.instances[id]);
+        if (!engine) return;
+        await within(() => engine.unload(id), stopTimeoutMs);
+        if (await observe(engine, id, stopTimeoutMs) === 'absent') resident.delete(id);
+      }));
     await together(Object.values(state.deployments).map(async (deployment) => {
       const live = instancesOf(state, deployment.id).filter((i) => i.owner === owner || (i.stop && reachable(i)));
       let verdict = await authorize(authorities, deployment);
@@ -511,24 +540,16 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       }
       await together(live.map(async (i) => {
         // A stop which was ordered is asked again until it is confirmed.
-        if (i.stop || halted.has(i.id)) return halt(i.id);
-        // A doubt raised by another manager is lifted by the owner, which can see the model.
-        if (i.state === 'unknown' && i.doubted && i.owner === owner) {
-          const answer = await within(() => engineOf(i)?.health(i.id), stopTimeoutMs);
-          if (answer.ok && answer.value) return change((s) => {
-            const held = s.instances[i.id];
-            if (held.state !== 'unknown' || held.stop) return;
-            note(s, 'recovered', { instance: i.id, from: 'unknown', to: 'ready', evidence: 'owner-health' });
-            held.state = 'ready';
-            delete held.doubted;
-          });
-        }
+        // So is one whose release was begun, whoever began it.
+        if (i.stop || halted.has(i.id) || i.lease?.releasing) return halt(i.id);
         if (i.state === 'waiting') return loads.push([i.id, deployment]);
         if (i.state === 'unknown') {
           const held = engineOf(i);
           if (held && await observe(held, i.id, stopTimeoutMs) === 'absent') await halt(i.id);
         } else if (i.state === 'blocked' || i.state === 'stopping') await halt(i.id);
         else if (SERVING.includes(i.state)) {
+          // The authority says it holds nothing for it: silence only refuses requests, "no" takes it down.
+          if (await holds(i.id, i) === 'no') return halt(i.id);
           const answer = await within(() => engineOf(i).health(i.id), stopTimeoutMs);
           if (answer.ok && answer.value) return;
           await shift(i.id, SERVING, 'unknown', { reason: 'health-check' });
@@ -598,6 +619,9 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     }
     ensure(instance && SERVING.includes(instance.state) && instance.owner === owner && !halted.has(instance.id) &&
       !barred.has(deployment.id), 'unavailable');
+
+    const fresh = await accounted(instance.id);
+    ensure(fresh && SERVING.includes(fresh.state), 'unavailable', 'the reservation is not confirmed');
 
     const engine = engineById.get(instance.engine);
     const items = input.items;
@@ -688,8 +712,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       return;
     }
     // It may have been stopped between acceptance and execution.
-    const current = (await read()).instances[instance.id].state;
-    if (![...SERVING, 'draining'].includes(current))
+    const fresh = await accounted(instance.id);
+    if (![...SERVING, 'draining'].includes(fresh?.state))
       return settle(request, 'cancelled', { error: { code: 'instance-unavailable' } });
     if (request.controller.signal.aborted) return end(request, null);
     await change((s) => {
@@ -715,6 +739,10 @@ export function createDeploymentManager({ store, engines, registry, rights = den
       block(deployment, after).catch(() => {});
       return;
     }
+    // A result obtained without confirmed capacity is not released either.
+    if (!await accounted(instance.id))
+      return settle(request, 'discarded', { error: { code: 'instance-unavailable' } });
+    if (request.controller.signal.aborted) return end(request, null);
     const m = measure(instance.id);
     m.items += output.results.length;
     m.inferenceMs += request.durationMs;
@@ -889,7 +917,6 @@ export function createDeploymentManager({ store, engines, registry, rights = den
           const held = s.instances[i.id];
           if (held.state === 'unknown') return;
           note(s, 'recovered', { instance: i.id, from: held.state, to: 'unknown' });
-          if (SERVING.includes(held.state) && !held.stop) held.doubted = true;
           held.state = 'unknown';
         });
         return;
@@ -913,6 +940,8 @@ export function createDeploymentManager({ store, engines, registry, rights = den
     const instance = get((await read()).instances, id, 'unknown-instance');
     ensure(instance.state === 'unknown', 'invalid-transition', instance.state);
     ensure(!pending.has(id), 'invalid-transition', 'an operation is still under way');
+    // A model in the memory of a live process is not this manager's to declare gone.
+    ensure(reachable(instance) || !alive(instance.pid), 'not-owner', 'its owner is still running: stop it there');
     const engine = engineOf(instance);
     // A statement cannot erase a model the engine itself still reports.
     ensure(!engine || !reachable(instance) || await observe(engine, id, stopTimeoutMs) !== 'loaded',

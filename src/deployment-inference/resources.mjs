@@ -6,7 +6,13 @@ import { memoryStore } from './store.mjs';
 
 export function budgetResourceAuthority({ budget, store = memoryStore(() => ({ leases: {} })) } = {}) {
   const limits = { ramBytes: budget?.ramBytes, vramBytes: budget?.vramBytes ?? {} };
+  const print = ({ owner, ramBytes, device = 'cpu', vramBytes, identity }) =>
+    digest({ owner, ramBytes, device, vramBytes: vramBytes ?? null, identity: identity ?? null });
   return {
+    /** Read only: true while exactly this request is held under this key. */
+    async confirm(request) {
+      return (await store.read()).leases[request.leaseId]?.fingerprint === print(request);
+    },
     async reserve({ leaseId, owner, ramBytes, device = 'cpu', vramBytes, identity }) {
       token(leaseId, 'leaseId');
       // An unknown figure is never treated as zero.
@@ -15,7 +21,7 @@ export function budgetResourceAuthority({ budget, store = memoryStore(() => ({ l
       if (device !== 'cpu' && (!positive(vramBytes) || !positive(limits.vramBytes[device])))
         return { granted: false, reason: 'unknown-accelerator' };
       // The same key with the same request is a replay; with any other request it is a conflict.
-      const fingerprint = digest({ owner, ramBytes, device, vramBytes: vramBytes ?? null, identity: identity ?? null });
+      const fingerprint = print({ owner, ramBytes, device, vramBytes, identity });
       return store.transaction((s) => {
         const existing = s.leases[leaseId];
         if (existing) {

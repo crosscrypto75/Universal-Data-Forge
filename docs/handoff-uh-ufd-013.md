@@ -88,3 +88,11 @@ known key; `stop` can now throw `store-unresponsive`.
 - A013-03: the three authorities are read one after another; the checks are not atomic with the use.
 - T013-01: UFD-011 and this module still account capacity separately; give them disjoint budgets until 014.
 - The reference authority remembers the last 10 000 closed keys only.
+
+## COR-003 third and last cycle (2027-01-02)
+
+Starting commit `3fdd5025f7a202b76f4e412d0df5961f4b2e96db`. Corrects the Medium defect listed above (an instance
+serving again without accounted capacity): the automatic lift of a doubt is removed, serving requires
+`resources.confirm`, and `resolveUnknown` is refused against a live owner's in-memory model. The older finding that
+`recover()` from a second manager makes a live owner's instance `unknown` is therefore open again, fail-closed.
+Incompatibility: a resource authority without `confirm` is refused at construction.

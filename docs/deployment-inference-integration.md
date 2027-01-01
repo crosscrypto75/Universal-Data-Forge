@@ -25,7 +25,8 @@ No deployment manager, instance lifecycle, router, request queue or inference re
 - `provenance.check(model)` → `{ status, reference }`. Default: absent. `ufdProvenance` of UFD-012 fits as it is.
 - `access.authorize(client, permission)`: `use`, `inspect`, `administer`, `load`, `stop`, `policy`. The host
   authenticates the client; this module trusts the identifier it is given.
-- `resources`: `reserve({ leaseId, owner, ramBytes, device, vramBytes, identity })`, `release(leaseId, owner)`, atomic.
+- `resources`: `reserve({ leaseId, owner, ramBytes, device, vramBytes, identity })`, `release(leaseId, owner)`, atomic,
+  and `confirm(<same request>)`: read only, `true` only while exactly that request is held. **Required.**
 - `minimumIsolation`: a level, or a function giving the present one. Default `restricted-process`.
 - Engine: `capabilities`, `estimate`, `supports`, `load(id, files)`, `status` (`loaded`/`absent`/`unknown`), `health`,
   `unload`, `prepare(item)`, `infer(id, prepared, { signal, parameters })`.
@@ -49,7 +50,12 @@ would map these one to one.
   A restart completes an interrupted release from the receipt.
 - **Engine identity:** an instance is only asked about through an engine of the same id, `version` and
   `provider` (optional engine property).
-- `resolveUnknown` is refused while the engine reports the model loaded.
+- `resolveUnknown` is refused while the engine reports the model loaded, and for a model held in the memory of
+  another process which is still running (`not-owner`).
+- **Serving** needs a confirmed reservation at acceptance, before and after the engine call, and before `ready`.
+  No answer refuses; an explicit `false` also makes `sweep` take the instance down. This is a check, not a fence:
+  capacity lost between the check and the use only discards the result.
+- A doubt raised by another manager is never lifted automatically: stop the instance and order it again.
 
 ## Contract expected from UFD-014 and UFD-015
 

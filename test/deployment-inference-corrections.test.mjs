@@ -356,6 +356,7 @@ test('review: a stop overtaken by a load still stops', async () => {
   const waiting = await c.manager.start('one', { ...admin, key: 'k' });
   assert.equal(waiting.state, 'waiting');
   c.deps.resources.reserve = async () => ({ granted: true });
+  c.deps.resources.confirm = async () => true;
   const read = c.deps.store.read;
   const slow = gate();
   let once = true;
@@ -372,14 +373,80 @@ test('review: a stop overtaken by a load still stops', async () => {
   assert.equal(c.deps.engines[0].loaded.size, 0);
 });
 
-test('review: a doubt raised by another manager is lifted by the owner which sees the model', async () => {
+test('a reconciliation by another manager never reactivates an instance', async () => {
   for (const residency of ['process-memory', 'server']) {
     const c = await setup({ engine: simulatedEngine({ capabilities: { residency } }) });
     const instance = await c.ready();
     await createDeploymentManager(c.deps).recover();
-    assert.equal((await record(c, instance.id)).state, 'unknown');
     await c.manager.sweep();
-    assert.equal((await record(c, instance.id)).state, 'ready');
-    assert.equal(await count(c), 1);
+    assert.equal((await record(c, instance.id)).state, 'unknown', residency);
+    await assert.rejects(c.ask({ deploymentId: 'one' }), { code: 'unavailable' });
+    assert.equal((await c.manager.stop(instance.id, admin)).state, 'stopped');
+    assert.equal(c.deps.engines[0].loaded.size, 0);
+    assert.equal(await count(c), 0);
   }
+});
+
+test('cycle 3: another manager cannot declare gone what a live owner holds in memory', async () => {
+  const c = await setup();
+  const instance = await c.ready();
+  const other = createDeploymentManager(c.deps);
+  await other.recover();
+  await assert.rejects(other.resolveUnknown(instance.id, { ...admin, evidence: 'looked at the host' }),
+    { code: 'not-owner' });
+  assert.equal(await count(c), 1);
+});
+
+const ask = (c, requestId) => c.manager.submit(
+  { requestId, target: { deploymentId: 'one' }, items: [text()] }, app);
+
+test('cycle 3: no inference without capacity confirmed at the time, and the model is taken out', async () => {
+  // Released behind the manager's back, then half released by another: the record still looks fine.
+  for (const how of ['authority', 'receipt']) {
+    const c = await setup();
+    const instance = await c.ready();
+    if (how === 'authority') await c.deps.resources.release(instance.id, `inference:${instance.id}`);
+    else await c.deps.store.transaction((s) => {
+      s.instances[instance.id].lease.releasing = { evidence: 'person' };
+    });
+    await assert.rejects(ask(c, how), { code: 'unavailable' });
+    await c.manager.sweep();
+    assert.equal((await record(c, instance.id)).state, 'stopped', how);
+    assert.equal(c.deps.engines[0].loaded.size, 0);
+    assert.equal(await count(c), 0);
+  }
+});
+
+test('cycle 3: a record closed by another while loaded here is unloaded by the owner', async () => {
+  const c = await setup();
+  const instance = await c.ready();
+  await c.deps.resources.release(instance.id, `inference:${instance.id}`);
+  await c.deps.store.transaction((s) => Object.assign(s.instances[instance.id], { state: 'stopped', lease: null }));
+  await assert.rejects(ask(c, 'r'), { code: 'unavailable' });
+  await c.manager.sweep();
+  assert.equal(c.deps.engines[0].loaded.size, 0);
+});
+
+test('cycle 3: an authority which does not answer refuses requests without losing the instance', async () => {
+  const c = await setup({ stopTimeoutMs: 20 });
+  const instance = await c.ready();
+  const confirm = c.deps.resources.confirm;
+  c.deps.resources.confirm = () => new Promise(() => {});
+  await assert.rejects(ask(c, 'a'), { code: 'unavailable' });
+  await c.manager.sweep();
+  assert.equal((await record(c, instance.id)).state, 'ready');
+  c.deps.resources.confirm = confirm;
+  assert.equal((await (await ask(c, 'b')).done).status, 'succeeded');
+});
+
+test('cycle 3: capacity lost during an inference discards its result', async () => {
+  const started = gate();
+  const resume = gate();
+  const c = await setup({ behaviour: { infer: async () => { started.open(); await resume.promise; } } });
+  const instance = await c.ready();
+  const request = await ask(c, 'a');
+  await started.promise;
+  await c.deps.resources.release(instance.id, `inference:${instance.id}`);
+  resume.open();
+  assert.equal((await request.done).status, 'discarded');
 });
