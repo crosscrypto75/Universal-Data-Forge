@@ -1,0 +1,62 @@
+# Experiment planner: integration contract
+
+Module `src/experiment-planner/`, entry point `index.mjs`. Node built-ins only and no import of other
+UFD modules. It plans and advises. It does not execute, stop, persist, spend or reserve anything.
+
+## API
+
+| Function | Result |
+| --- | --- |
+| `planCampaign({ manifest, splitAuthority, ports?, suggestions?, previous?, sealed? })` | experiments with `planned`, `deferred` or `rejected`, budget summary, `approvalRequired` |
+| `createCampaign(plan)`, `transition`, `transitionExperiment`, `confirm` | new campaign records |
+| `evaluateStopping({ manifest, plan, results, sealed? })` | `continue`, `stop` or `human-review`, always `applied: false` |
+| `resumePlan({ record, plan, results?, maxAttempts?, sealed? })` | one action per experiment, `autoStart: false` |
+| `freezeCandidates(record, configFingerprints, event)` | candidates fixed before final evaluation |
+| `loadSpace(parameters, forbidden)` | `check`, `grid`, `random` |
+
+Errors are `ExperimentError` with a `code`.
+
+## Manifest
+
+Required: `schemaVersion: 1`, `id`, `objective`, `protocolVersion`, `taskType`, `architectures`,
+`datasets`, `splits` (`train` and `validation` only), `space`, `strategy`, `seeds`, `metrics`
+(`stage`: `development` or `validation`), `hardware` (`devices`, `maxRamBytes`, `storageBytes`,
+optional `maxVramBytes`), `budgets` (`maxExperiments`, `maxExperimentSeconds`,
+`maxCampaignSeconds`, `maxConcurrent`, `maxCost {amount, currency}`, optional `safetyMargin`).
+Optional: `referenceModels`, `forbidden`, `acceptance`, `stopping`, `decisions`.
+
+A parameter is `{ type: int|float|bool|category, values | range {min, max, scale, steps}, when? }`.
+
+## Ports (host-provided, read-only)
+
+| Port | Input | Output | Source at integration |
+| --- | --- | --- | --- |
+| `splitAuthority(id, role)` | split | `{ role, digest, datasetVersion }` | dataset splits and blind vault |
+| `rights({id, version}, 'training')` | dataset | `{ decision: allowed\|denied\|unknown }` | UFD-006 |
+| `quality({id, version})` | dataset | `{ status: passed\|failed\|unknown }` | UFD-005 |
+| `estimate({architecture, config})` | experiment | `{ verdict, device, ramBytes, vramBytes, storageBytes, seconds {lower,upper}, cost {lower,upper,currency} }` | UFD-009 for memory; duration and cost from elsewhere |
+
+`splitAuthority` is mandatory. A missing or unreadable answer from the other ports is "unknown".
+
+Outputs toward other modules: `toUfdTrainingRequest` (Training Manager body),
+`toComparisonProtocol` (UFD-008), `toProvenanceRun` (UFD-007).
+
+## Results given back
+
+`{ experimentId, stage, evaluationSha256, status, epochs: [{epoch, metrics}], elapsedSeconds?,
+cost?, failure? }` for stopping; `{ experimentId, fingerprint, stage, evaluationSha256,
+artifactSha256, artifactVerified, checkpointSha256? }` for resumption.
+
+## Obligations of the orchestrator (Codex)
+
+- Enforce budgets during execution. A plan only predicts.
+- Authenticate `actor` and persist records with concurrency control.
+- Build `splitAuthority` from the existing locked splits, never from a request or an agent.
+- Set `artifactVerified` only after checking the file against its digest.
+- Keep an approval tied to one plan fingerprint; a new plan needs a new approval.
+
+## Strategies
+
+Operational: `grid`, `random`, `list`, `one-at-a-time`, seed repetition. Prepared only (they accept
+`suggestions`, and implement no search): `bayesian`, `hyperband`, `successive-halving`,
+`evolutionary`, `multi-objective`, `agent`.
