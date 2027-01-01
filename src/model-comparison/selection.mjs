@@ -1,38 +1,81 @@
 // Multi-criteria view. It informs a choice; it never makes one.
 import { compare, ensure } from './errors.mjs';
+import { checkBounds } from './schema.mjs';
 
 const ceilings = { maxRamBytes: 'ram_peak_bytes', maxVramBytes: 'vram_peak_bytes',
   maxModelBytes: 'model_size_bytes' };
 
-function rules(selection, protocol) {
+function rules(selection, protocol, registry) {
   const list = [...(protocol.acceptance ?? []), ...(selection.thresholds ?? []),
     ...Object.entries(protocol.hardware ?? {}).map(([key, max]) => ({ metric: ceilings[key], max }))];
   for (const rule of list) {
     ensure(protocol.metrics.some((m) => m.id === rule.metric), 'invalid-selection',
       `constraint on a metric absent from the protocol: ${rule.metric}`);
-    ensure([rule.min, rule.max].some((v) => v !== undefined) &&
-      [rule.min, rule.max].every((v) => v === undefined || Number.isFinite(v)),
-    'invalid-selection', rule.metric);
+    checkBounds(rule, registry.get(rule.metric), 'invalid-selection');
   }
   return list;
 }
 
-/** The protocol's own criteria, reported per candidate without ordering them. */
+const ceilingRules = (protocol) => Object.entries(protocol.hardware ?? {})
+  .map(([key, max]) => ({ metric: ceilings[key], max }));
+const missingRequired = (candidate, protocol) => protocol.metrics
+  .filter((m) => m.required && candidate.metrics[m.id].state !== 'available').map((m) => m.id).sort(compare);
+const statusOf = ({ violated, undetermined }, no, yes) =>
+  violated.length ? no : undetermined.length ? 'undetermined' : yes;
+
+/** Whether the model fits the protocol's hardware ceilings, whatever its scientific quality. */
+export const hardwareCompatibility = (all, protocol) => {
+  const list = ceilingRules(protocol);
+  if (!list.length) return null;
+  return all.map((candidate) => {
+    // A ceiling on a measure the protocol does not collect cannot be shown to hold.
+    const absent = list.filter((r) => !candidate.metrics[r.metric]).map((r) => r.metric);
+    const found = constraints(candidate, list.filter((r) => candidate.metrics[r.metric]));
+    const undetermined = [...new Set([...found.undetermined, ...absent])].sort(compare);
+    return { id: candidate.id, status: statusOf({ ...found, undetermined }, 'incompatible', 'compatible'),
+      violated: found.violated, undetermined };
+  });
+};
+
+/**
+ * The protocol's own criteria: scientific quality, reported per candidate without ordering them.
+ * A required metric that is missing is never a success.
+ */
 export const acceptance = (all, protocol) => (protocol.acceptance?.length
   ? all.map((candidate) => {
-    const { violated, undetermined } = constraints(candidate, protocol.acceptance);
-    return { id: candidate.id,
-      status: violated.length ? 'not-met' : undetermined.length ? 'undetermined' : 'met',
-      violated, undetermined, qualifications: candidate.qualifications };
+    const found = constraints(candidate, protocol.acceptance);
+    const undetermined = [...new Set([...found.undetermined, ...missingRequired(candidate, protocol)])].sort(compare);
+    return { id: candidate.id, status: statusOf({ ...found, undetermined }, 'not-met', 'met'),
+      violated: found.violated, undetermined, qualifications: candidate.qualifications };
   })
   : null);
+
+/**
+ * What stands between each candidate and a promotion. An empty list is not a decision to promote:
+ * it only means this report holds nothing against it.
+ */
+export const promotion = (all, protocol, minSeeds) => {
+  const accepted = acceptance(all, protocol);
+  const hardware = hardwareCompatibility(all, protocol);
+  return all.map((candidate, i) => {
+    const blockers = [
+      ...(!accepted ? ['no-acceptance-criteria'] : accepted[i].status === 'met' ? [] : [`acceptance-${accepted[i].status}`]),
+      ...(!hardware || hardware[i].status === 'compatible' ? [] : [`hardware-${hardware[i].status}`]),
+      ...(missingRequired(candidate, protocol).length ? ['required-metric-missing'] : []),
+      ...(candidate.qualifications.length ? ['qualified-results'] : []),
+      ...(candidate.unweightable ? ['undocumented-seed'] : []),
+      ...(candidate.distinctSeeds < minSeeds ? ['too-few-seeds'] : []),
+    ];
+    return { id: candidate.id, blockers, blocked: blockers.length > 0 };
+  });
+};
 
 function constraints(candidate, list) {
   const violated = [];
   const undetermined = [];
   for (const { metric, min, max } of list) {
     const found = candidate.metrics[metric];
-    const stats = found.statistics;
+    const stats = found.runStatistics;
     // The worst observed run decides.
     if (stats && ((min !== undefined && stats.min < min) || (max !== undefined && stats.max > max)))
       violated.push(metric);
@@ -51,7 +94,7 @@ export function select(all, selection, protocol, registry) {
   for (const { metric, weight } of criteria)
     ensure(protocol.metrics.some((m) => m.id === metric) && Number.isFinite(weight) && weight > 0,
       'invalid-selection', String(metric));
-  const list = rules(selection, protocol);
+  const list = rules(selection, protocol, registry);
 
   const excluded = [];
   const eligible = [];
@@ -60,12 +103,16 @@ export function select(all, selection, protocol, registry) {
     const missing = criteria.map((c) => c.metric)
       .filter((m) => candidate.metrics[m].state !== 'available');
     const qualified = candidate.qualifications.length && !selection.allowQualified;
-    if (violated.length || undetermined.length || missing.length || qualified)
+    const required = selection.allowIncomplete === true ? [] : missingRequired(candidate, protocol);
+    const unweightable = candidate.unweightable;
+    if (violated.length || undetermined.length || missing.length || qualified || required.length || unweightable)
       excluded.push({ id: candidate.id,
         ...(violated.length ? { violated } : {}),
         ...(undetermined.length ? { undetermined } : {}),
         ...(missing.length ? { missing } : {}),
-        ...(qualified ? { qualifications: candidate.qualifications } : {}) });
+        ...(qualified ? { qualifications: candidate.qualifications } : {}),
+        ...(required.length ? { missingRequired: required } : {}),
+        ...(unweightable ? { undocumentedSeeds: true } : {}) });
     else eligible.push(candidate);
   }
 
@@ -79,6 +126,8 @@ export function select(all, selection, protocol, registry) {
     warnings.push('timing-and-resource-values-come-from-different-or-unknown-hardware');
   }
   if (eligible.some((c) => c.qualifications.length)) warnings.push('includes-qualified-results');
+  const incomplete = eligible.some((c) => missingRequired(c, protocol).length);
+  if (incomplete) warnings.push('exploratory-incomplete-ranking');
   if (eligible.some((c) => criteria.some((k) => c.metrics[k.metric].sources.includes('estimated'))))
     warnings.push('includes-estimated-values');
   if (eligible.some((c) => c.distinctSeeds < (protocol.reproducibility?.minSeeds ?? 3)))
@@ -120,6 +169,8 @@ export function select(all, selection, protocol, registry) {
 
   return {
     decision: 'requires-human-choice',
+    // An exploratory ranking cannot support a promotion.
+    exploratory: incomplete || eligible.some((c) => c.qualifications.length > 0),
     normalization: 'min-max over eligible candidates, 1 is best; scores change if the set changes',
     criteria: criteria.map(({ metric, weight }) => ({ metric, weight: weight / total,
       better: registry.get(metric).better })),

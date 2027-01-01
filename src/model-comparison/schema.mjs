@@ -79,7 +79,8 @@ const values = (v, w) => Object.fromEntries(entries(v, w, LIMITS.metrics)
 const resultSchema = object({
   id: text,
   model: object({ id: text, version: text, architecture: text, framework: text,
-    quantization: text, fineTuning: text }, ['id', 'version']),
+    quantization: text, fineTuning: text, baseSha256: hex }, ['id', 'version']),
+  artifactSha256: hex,
   config: scalars, seed: count, stage: oneOf(STAGES),
   protocol: object({ id: text, version: text, sha256: hex }, ['id', 'version']),
   dataset: object({ id: text, version: text }, ['id', 'version']),
@@ -108,6 +109,13 @@ function parse(input) {
   }
 }
 
+/** A criterion without an applicable bound could only ever succeed: it is refused. */
+export function checkBounds({ metric, min, max }, spec, code) {
+  const given = [min, max].filter((v) => v !== undefined);
+  ensure(given.length && given.every((v) => inRange(spec, v)) &&
+    (min === undefined || max === undefined || min <= max), code, metric);
+}
+
 export function loadProtocol(input, registry) {
   const protocol = protocolSchema(parse(input), 'protocol');
   const ids = new Set();
@@ -118,8 +126,10 @@ export function loadProtocol(input, registry) {
     ids.add(metric.id);
   }
   ensure(ids.size, 'invalid-input', 'protocol.metrics');
-  for (const rule of protocol.acceptance ?? [])
+  for (const rule of protocol.acceptance ?? []) {
     ensure(ids.has(rule.metric), 'invalid-metric', rule.metric);
+    checkBounds(rule, registry.get(rule.metric), 'invalid-criterion');
+  }
   return { protocol, sha256: digest(protocol) };
 }
 

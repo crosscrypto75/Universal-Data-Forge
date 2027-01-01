@@ -8,7 +8,7 @@ module, runs no model, reads no file and uses no network. Nothing in the applica
 `compareModels({ protocol, results, selection?, lockedEvaluationSets?, thresholds?, metricExtensions? })`
 returns a deterministic report with `reportId`. `protocol` and `results` may be objects or JSON text.
 Failures throw `ComparisonError` with `code`: `invalid-input`, `unknown-field`, `invalid-number`,
-`invalid-metric`, `incompatible-unit`, `protected-content`, `protected-evaluation`,
+`invalid-metric`, `invalid-criterion`, `incompatible-unit`, `protected-content`, `protected-evaluation`,
 `incompatible-classes`, `incompatible-sample-count`, `incomparable-hardware`, `invalid-selection`,
 `duplicate-id`, `input-too-large`, `report-too-large`.
 
@@ -17,13 +17,15 @@ Failures throw `ComparisonError` with `code`: `invalid-input`, `unknown-field`, 
 `schemaVersion: 1`, `id`, `version`, `taskType`, `stage` (`development`, `validation`,
 `final-test`), `dataset {id, version}`, `evaluationSha256`, `metrics [{id, unit, required?}]`, and
 optionally `conditions`, `hardware {maxRamBytes, maxVramBytes, maxModelBytes}`,
-`reproducibility {minSeeds, parameters}`, `acceptance [{metric, min?, max?}]`.
+`reproducibility {minSeeds, parameters}`, `acceptance [{metric, min?, max?}]`. Every criterion needs `min` or `max`, inside the metric's limits,
+with `min <= max`; otherwise `invalid-criterion` (`invalid-selection` for a selection threshold),
+whether or not a selection is requested.
 
 ## Result (one run)
 
-`id`, `model {id, version, architecture?, framework?, quantization?, fineTuning?}`, `stage`,
+`id`, `model {id, version, architecture?, framework?, quantization?, fineTuning?, baseSha256?}`, `stage`,
 `protocol {id, version, sha256?}`, `dataset`, `metrics {name: {value, unit, source?}}`, and
-optionally `config`, `seed`, `evaluationSha256`, `conditions`, `hardware`, `sampleCount`,
+optionally `artifactSha256`, `config`, `seed`, `evaluationSha256`, `conditions`, `hardware`, `sampleCount`,
 `confusionMatrix {classes, cells, abstained?}` (rows are true classes) or
 `classes [{name, support, correct}]`, `history [{epoch, training, validation}]`.
 
@@ -35,12 +37,33 @@ optionally `config`, `seed`, `evaluationSha256`, `conditions`, `hardware`, `samp
 - A run with another stage, protocol, dataset, evaluation set or protocol condition is
   `incompatible`: listed with reasons, no values. Missing evaluation digest or condition makes it
   `qualified`; selection ignores qualified candidates unless `allowQualified`.
-- Runs sharing model, configuration and hardware form a candidate; seeds are its repetitions.
-- `final-test`: descriptive statistics and protocol acceptance only. No pairwise test, ranking,
+- Runs sharing model, configuration and hardware form a candidate; seeds are its repetitions. `baseSha256` (starting
+  weights) is part of the identity; `artifactSha256` differs by seed, so it is only traced in
+  `candidates[].artifacts`. A result with `fineTuning` but no `baseSha256` is `qualified`
+  (`unknown-base-model`) and never pooled with another.
+- Every seed weighs the same: repeats of a seed are averaged first, and `statistics` (ranking,
+  Pareto, interval, instability) is computed over seeds. `runStatistics` covers every run, and limits
+  (acceptance, thresholds, ceilings) still judge the worst run. Runs without a seed count together as
+  one observation; a candidate that mixes them with other runs is `unweightable` and not ranked.
+- `final-test`: descriptive statistics, protocol acceptance and hardware compatibility only. No pairwise test, ranking,
   Pareto front or selection.
 - `selection`: `{ criteria: [{metric, weight}], thresholds?, allowQualified?,
-  allowDifferentHardware? }`. A candidate lacking a criterion in any run is excluded, not scored.
+  allowIncomplete?, allowDifferentHardware? }`. A candidate lacking a criterion in any run is excluded,
+  not scored. So is one lacking a `required` metric, unless `allowIncomplete`; that ranking is then
+  `exploratory: true` and cannot support a promotion.
   `decision` is always `requires-human-choice`.
+
+## Acceptance, hardware compatibility, promotion
+
+Three separate report fields, all independent of `selection`:
+
+- `acceptance` (scientific quality, from `protocol.acceptance`): `met`, `not-met`, `undetermined`.
+  A missing required metric makes it `undetermined`, never `met`.
+- `hardwareCompatibility` (from `protocol.hardware`): `compatible`, `incompatible`, `undetermined`.
+  `null` when the protocol sets no ceiling.
+- `promotion`: `[{id, blocked, blockers}]`. Blockers: `no-acceptance-criteria`, `acceptance-*`,
+  `hardware-*`, `required-metric-missing`, `qualified-results`, `undocumented-seed`, `too-few-seeds`.
+  A consumer must not promote a blocked candidate. Not blocked is not a promotion decision.
 
 ## Metrics
 
@@ -55,14 +78,16 @@ derived from class evidence when present, and a contradicting supplied value is 
 ## Statistics
 
 Mean, median, sample standard deviation, linear-interpolation p5 and p95; Student 95% interval of the
-mean over runs; Wilson 95% interval for one run's accuracy; Welch 95% interval between two
+mean over seeds; Wilson 95% interval for one run's accuracy; Welch 95% interval between two
 candidates on per-seed means, needing `max(2, minSeeds)` seeds each (default 3). Verdicts:
 `difference-supported`, `not-established`, `no-observed-variance`, `insufficient-data`,
 `incomparable-hardware`.
 
 ## UFD adapters
 
-- `fromUfdTrainingRuns(training.list())` gives `{ protocol, results }` at validation stage.
+- `fromUfdTrainingRuns(training.list())` gives `{ protocol, results }` at validation stage. It carries
+  `run.base.sha256` (or `run.pretrained.sha256`) as `baseSha256` and `run.artifact.sha256` as
+  `artifactSha256`.
 - `fromUfdBlindComparison(await benchmarks.compare(ids))` gives a descriptive final-test input.
 
 ## Obligations of the host

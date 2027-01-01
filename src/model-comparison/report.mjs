@@ -3,7 +3,7 @@ import { candidates, comparability } from './analysis.mjs';
 import { runIndicators, THRESHOLDS } from './indicators.mjs';
 import { metricRegistry } from './metrics.mjs';
 import { LIMITS, loadProtocol, loadResults } from './schema.mjs';
-import { acceptance, select } from './selection.mjs';
+import { acceptance, hardwareCompatibility, promotion, select } from './selection.mjs';
 import { welch } from './statistics.mjs';
 
 function thresholds(overrides = {}) {
@@ -91,6 +91,8 @@ export function compareModels({ protocol, results, selection, lockedEvaluationSe
       ? 'several intervals computed without multiple-comparison correction' : null,
     indicators,
     acceptance: acceptance(groups, spec),
+    hardwareCompatibility: hardwareCompatibility(groups, spec),
+    promotion: promotion(groups, spec, minSeeds),
     selection: selection ? select(groups, selection, spec, registry) : null,
     finalTest: locked ? 'descriptive only: no pairwise test, ranking or selection' : null,
   };

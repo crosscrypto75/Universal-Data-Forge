@@ -2,6 +2,7 @@
 import { digest, ensure } from './errors.mjs';
 
 const metric = (value, unit, source = 'measured') => ({ value, unit, source });
+const fingerprint = (value) => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 
 /** Validation-stage protocol and results from `training.list()` records sharing one split. */
 export function fromUfdTrainingRuns(runs) {
@@ -35,7 +36,11 @@ export function fromUfdTrainingRuns(runs) {
       id: run.id,
       model: { id: run.engine, version: String(run.engineVersion), framework: run.engine,
         ...(run.base ? { architecture: run.base.architecture, fineTuning: 'lora' } : {}),
-        ...(run.pretrained ? { architecture: run.pretrained.architecture } : {}) },
+        ...(run.pretrained ? { architecture: run.pretrained.architecture } : {}),
+        // Two recipes on different starting weights are two models.
+        ...(fingerprint((run.base ?? run.pretrained)?.sha256)
+          ? { baseSha256: (run.base ?? run.pretrained).sha256 } : {}) },
+      ...(fingerprint(run.artifact?.sha256) ? { artifactSha256: run.artifact.sha256 } : {}),
       config: Object.fromEntries(Object.entries(config)
         .filter(([, v]) => ['number', 'string', 'boolean'].includes(typeof v))),
       ...(seed === undefined ? {} : { seed }),
