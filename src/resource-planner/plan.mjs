@@ -118,6 +118,8 @@ function assess(target, need, workload, inventory, margin) {
     requiredBytes: required, totalBytes: target.total ?? null, availableBytes: target.available ?? null,
     worstCaseHeadroomBytes: headroom, insufficient: short, constraints,
     conditions: [...new Set(conditions)].sort(compare),
+    poolSeparation: target.shared ? 'shared-with-host' : target.distinct ? 'verified-distinct' : 'unverified',
+    runtimes: target.runtimes ?? {},
     risk: headroom === null ? 'unknown' : headroom < 0 ? 'saturation-likely'
       : headroom < 0.1 * target.available ? 'saturation-possible' : hostDoubt ?? 'low-by-estimate' };
 }

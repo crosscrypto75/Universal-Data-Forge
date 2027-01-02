@@ -58,6 +58,7 @@ function estimateOf(port, experiment) {
     device: typeof raw.device === 'string' ? raw.device : null,
     ...(raw.inventoryId ? { inventoryId: raw.inventoryId } : {}),
     ...(raw.memory ? { memory: raw.memory } : {}),
+    ...(raw.limits ? { limits: structuredClone(raw.limits) } : {}),
     ...(Array.isArray(raw.conditions) ? { conditions: raw.conditions.filter((v) => typeof v === 'string') } : {}),
     ...(Array.isArray(raw.missingInformation) ? { missingInformation: raw.missingInformation.filter((v) => typeof v === 'string') } : {}),
     ramBytes: size(raw.ramBytes), vramBytes: size(raw.vramBytes), storageBytes: size(raw.storageBytes),
@@ -149,7 +150,9 @@ export function planCampaign({ manifest: input, splitAuthority, ports = {}, sugg
   const { budgets, hardware } = manifest;
   for (const experiment of experiments) {
     const e = experiment.estimate;
-    experiment.uncertainties = uncertainties(e, hardware);
+    experiment.uncertainties = [...new Set([...uncertainties(e, hardware),
+      ...(e.conditions ?? []).map((condition) => 'device-condition:' + condition),
+      ...(e.missingInformation ?? []).map((item) => 'inventory-unknown:' + item)])];
     const broken = limitsBroken(e, manifest, margin);
     if (done.has(experiment.fingerprint)) {
       Object.assign(experiment, { state: 'deferred', reasons: ['already-run'] });

@@ -71,12 +71,24 @@ export function transitionExperiment(record, id, to, event) {
 export const attemptsOf = (record, id) =>
   record.history.filter((h) => h.experimentId === id && h.from === 'ready' && h.to === 'running').length;
 
-/** Whether the last observation is about the latest attempt rather than an earlier one. */
+const causalTime = (at) => typeof at === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/.test(at) &&
+  Number.isFinite(Date.parse(at)) && new Date(at).toISOString() === (at.includes('.') ? at : at.replace('Z', '.000Z'));
+
 export const observedCurrent = (record, experiment) =>
-  Boolean(experiment.confirmed?.attributed) && experiment.confirmed.attempt === attemptsOf(record, experiment.id) &&
+  Boolean(experiment.confirmed?.causal) && experiment.confirmed.attempt === attemptsOf(record, experiment.id) &&
+  experiment.observationConflict !== experiment.confirmed.attempt &&
   sameBinding(record.history.findLast((h) => h.experimentId === experiment.id && h.from === 'ready' && h.to === 'running')?.binding, experiment.confirmed);
 
-/** Provider reports without a matching explicit binding remain uncertain. */
+// Exact duplicate reports are idempotent. Conflicting valid evidence is sticky for the attempt.
+function contradictory(a, b) {
+  const time = Math.sign(Date.parse(a.at) - Date.parse(b.at));
+  if (!time && a.state !== b.state) return true;
+  if (a.sequence === null || b.sequence === null) return a.sequence !== b.sequence;
+  const order = Math.sign(a.sequence - b.sequence);
+  if (!order) return true; // Exact duplicates were removed before this check.
+  return Boolean(time && time !== order);
+}
+
 export function confirm(record, report) {
   const states = ['running', 'completed', 'failed', 'cancelled', 'unknown'];
   const current = record.experiments.find((x) => x.id === report.experimentId);
@@ -84,15 +96,25 @@ export function confirm(record, report) {
   const starts = record.history.filter((h) => h.experimentId === current.id && h.from === 'ready' && h.to === 'running');
   const attempt = report.attempt ?? null;
   ensure(attempt === null || Number.isInteger(attempt) && attempt >= 0 && attempt <= starts.length, 'invalid-input', 'attempt');
+  const sequence = report.sequence ?? null;
   const observation = { providerId: token(report.providerId, 'providerId'), state: report.state,
     at: sentence(report.at, 'at'), attempt };
-  const binding = starts[attempt - 1]?.binding;
-  const attributed = attempt === starts.length && sameBinding(binding, report);
-  const patch = attributed ? { confirmed: { ...observation, ...binding, attributed: true } }
-    : { unattributed: { ...observation, reason: 'observation-identity-unverified' } };
-  if (attributed && current.confirmed?.attempt === attempt && Date.parse(observation.at) < Date.parse(current.confirmed.at))
-    return record;
-  return { ...record, experiments: record.experiments.map((x) => x.id === current.id ? { ...x, ...patch } : x) };
+  const start = starts[attempt - 1];
+  const binding = start?.binding;
+  const beforeStart = causalTime(start?.at) && causalTime(report.at) && Date.parse(report.at) < Date.parse(start.at);
+  const attributable = attempt === starts.length && sameBinding(binding, report);
+  const update = (patch) => ({ ...record, experiments: record.experiments.map((x) => x.id === current.id ? { ...x, ...patch } : x) });
+  if (!attributable || !causalTime(report.at) || beforeStart || sequence !== null && !(Number.isSafeInteger(sequence) && sequence >= 0))
+    return update({ unattributed: { ...observation, reason: attributable ? 'observation-causality-unverified' : 'observation-identity-unverified' } });
+  const evidence = { ...observation, at: new Date(report.at).toISOString(), ...binding, sequence, attributed: true, causal: true };
+  const received = current.observations ?? [];
+  const key = digest(evidence);
+  if (received.some((item) => digest(item) === key)) return record;
+  const conflict = current.observationConflict === attempt || received.some((item) => item.attempt === attempt && contradictory(item, evidence));
+  const observations = [...received, evidence].sort((a, b) => a.attempt - b.attempt || a.at.localeCompare(b.at) ||
+    (a.sequence ?? -1) - (b.sequence ?? -1) || a.state.localeCompare(b.state));
+  return update({ observations, observationConflict: conflict ? attempt : null,
+    confirmed: conflict ? null : observations.at(-1), ...(conflict ? { unattributed: { reason: 'observation-conflict' } } : {}) });
 }
 
 /**

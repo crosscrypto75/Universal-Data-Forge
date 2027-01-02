@@ -21,7 +21,7 @@ const ports = { rights: () => ({ decision: 'allowed' }), quality: () => ({ statu
   estimate: () => ({ verdict: 'compatible-by-estimate', device: 'cpu', ramBytes: 10, vramBytes: 0, storageBytes: 4,
     seconds: { lower: 1, upper: 5 }, cost: { lower: 0, upper: 0, currency: 'EUR' } }) };
 const plan = (manifest, extra = {}) => planCampaign({ manifest, splitAuthority, ports, ...extra });
-const event = { at: '2027-01-01', actor: 'tester' };
+const event = { at: '2027-01-01T00:00:00Z', actor: 'tester' };
 const advance = (record, ...states) => states.reduce((r, s) => transition(r, s, event), record);
 
 test('C010-01: two names of one setting are refused, in every order', () => {
@@ -163,4 +163,31 @@ test('cycle 3: planner states never erase a provider observation, and uncertain 
   assert.equal(cancelled.reconciliation, 'required');
   assert.equal(cancelled.mayLaunch, false);
   assert.throws(() => see(second, 'failed', 3), { code: 'invalid-input' });
+});
+
+test('DOT-009 causal conflicts and invalid observations remain safe independent of delivery order', () => {
+  const built = plan(make());
+  const { id } = built.experiments[0];
+  const initial = step(step(advance(createCampaign(built), 'planned', 'ready', 'running'), id, 'ready'), id, 'running');
+  const report = { experimentId: id, ...identity(id, 1), state: 'running', at: event.at, sequence: 10 };
+  const item = (record) => resumePlan({ record, plan: built }).items[0];
+  const confirmPair = (a, b) => confirm(JSON.parse(JSON.stringify(confirm(initial, a))), b);
+  const live = confirm(initial, report);
+  assert.equal(confirm(live, { ...report }), live);
+  assert.equal(item(confirm(live, { ...report, at: '2027-02-30T00:00:00Z', state: 'failed' })).action, 'reattach');
+  const older = { ...report, sequence: 9, at: '2026-12-31T23:59:59Z', state: 'failed' };
+  assert.deepEqual(confirmPair(older, report), confirmPair(report, older));
+  assert.equal(item(confirmPair(older, report)).action, 'reattach');
+  for (const conflicting of [{ ...report, sequence: 11, state: 'failed' },
+    { ...report, at: '2027-01-01T00:00:01Z' }, { ...report, sequence: 9, at: '2027-01-01T00:00:01Z' }]) {
+    const result = confirmPair(report, conflicting);
+    assert.deepEqual(result, confirmPair(conflicting, report));
+    assert.equal(result.experiments[0].observations.length, 2);
+    assert.deepEqual([item(result).action, item(result).mayLaunch, item(result).reconciliation], ['verify', false, 'required']);
+    assert.equal(item(confirm(result, { ...report, sequence: 12, at: '2027-01-01T00:00:02Z', state: 'failed' })).mayLaunch, false);
+  }
+  const legacy = structuredClone(live);
+  delete legacy.experiments[0].confirmed.causal;
+  delete legacy.experiments[0].observations;
+  assert.equal(item(legacy).action, 'verify');
 });

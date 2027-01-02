@@ -15,7 +15,11 @@ export function estimateFromResourcePlan(plan, { device, deviceEstimate, invento
   const assessment = plan.assessments?.find(({ target }) => target === device);
   return { verdict, device, ramBytes, vramBytes, storageBytes, seconds: null, cost: null,
     ...(inventoryId ? { inventoryId, memory: found.memory, conditions: assessment?.conditions ?? [],
-      missingInformation: plan.missingInformation ?? [] } : {}) };
+      missingInformation: plan.missingInformation ?? [], limits: { poolSeparation: assessment?.poolSeparation ?? 'unverified',
+        runtimes: assessment?.runtimes ?? {}, requiredBytes: assessment?.requiredBytes ?? null,
+        availableBytes: assessment?.availableBytes ?? null, totalBytes: assessment?.totalBytes ?? null,
+        constraints: assessment?.constraints ?? [], insufficient: assessment?.insufficient ?? [],
+        risk: assessment?.risk ?? 'unknown', safetyMargin: plan.safetyMargin ?? null } } : {}) };
 }
 
 const ufdNames = {
