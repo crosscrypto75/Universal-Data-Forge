@@ -208,7 +208,7 @@ export function datasetLibrary(dir, catalog) {
     folder = await canonical(folder);
     const item = (await members(await state(), folder)).find((entry) => entry.id === id);
     check(item && describe(item).status === 'available', 'Unknown dataset file');
-    await authorize?.(item.record.download.sha256);
+    await authorize?.(item.record.download.sha256, describe(item), folder);
     return { ...(await file(item)), title: describe(item).title ?? (item.record.download.path ? basename(item.record.download.path) : item.id) };
   }
   async function verifySnapshot(row, origins) {
@@ -232,5 +232,8 @@ export function datasetLibrary(dir, catalog) {
   function revisions(state, item) {
     return state.annotations[item.id] ?? (item.record.importAnnotation ? [item.record.importAnnotation] : []);
   }
-  return { list, move, download, canonical, members, state, update, exclusive, revisions, file, describe, verifySnapshot };
+  return { list, move, download, canonical, describeRecord(folder, record) {
+    const item = indexed(folder, record);
+    return item && describe(item);
+  }, members, state, update, exclusive, revisions, file, describe, verifySnapshot };
 }

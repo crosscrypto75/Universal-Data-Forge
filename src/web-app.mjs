@@ -14,7 +14,7 @@ import { createReadStream, createWriteStream } from 'node:fs';
 import { pipeline as streamPipeline } from 'node:stream/promises';
 import { localConnector } from './connectors/local.mjs';
 import { descriptors, mediaTypes, matchesMediaHeader } from './collection/types.mjs';
-import { datasetRights } from './rights/service.mjs';
+import { datasetRights, RetentionError } from './rights/service.mjs';
 import { provenanceLedger } from './provenance/ledger.mjs';
 import { loadProvenance, manifestFromUfd, provenanceReport, verifyArtifacts } from './provenance/index.mjs';
 import { classifyRecordLicense } from './collection/rights.mjs';
@@ -114,9 +114,10 @@ export function createUfdServer({
     jobs = new Map(),
     searches = new Map(),
     latestRightsByUrl = new Map();
-  async function outsideHoldout(digest) {
-    if (isSealedDigest(await library.state(), digest))
-      throw new InputError('Locked final test files are reserved for blind evaluation');
+  async function retainedSource(digest, row, folder) {
+    const state = await rights.open(await library.state(), true);
+    if (isSealedDigest(state, digest)) throw new InputError('Locked final test files are reserved for blind evaluation');
+    if (!rights.sourceRetained(state, folder, row)) throw new RetentionError('Source retention denied');
   }
   let jobQueue = Promise.resolve();
   function commitImport(save) {
@@ -194,7 +195,8 @@ export function createUfdServer({
           return await importZip(req, res, url.searchParams);
         }
         if (req.method === 'GET' && url.pathname === '/api/local/download') {
-          return await local.download(url.searchParams, res, outsideHoldout);
+          return await local.download(url.searchParams, res, (digest, record, folder) =>
+            retainedSource(digest, library.describeRecord(folder, record), folder));
         }
         if (
           req.method === 'POST' &&
@@ -250,12 +252,12 @@ export function createUfdServer({
       if (url.pathname === '/api/evaluation/models' && req.method === 'GET')
         return json(res, 200, await evaluation.models());
       if (url.pathname === '/api/evaluation/runs') {
-        if (req.method === 'GET') return json(res, 200, await evaluation.list());
+        if (req.method === 'GET') return json(res, 200, await evaluation.retainedList());
         if (req.method === 'POST') return json(res, 202, await evaluation.start(await body(req)));
       }
       const evaluationRun = /^\/api\/evaluation\/runs\/([a-f0-9-]+)$/.exec(url.pathname);
       if (req.method === 'GET' && evaluationRun)
-        return json(res, 200, await evaluation.get(evaluationRun[1]));
+        return json(res, 200, await evaluation.retained(await evaluation.get(evaluationRun[1])));
       if (url.pathname === '/api/ai/connections' && req.method === 'GET') return json(res, 200, await ai.snapshot());
       if (url.pathname.startsWith('/api/ai/') && req.method === 'POST') {
         if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] ?? ''))
@@ -295,6 +297,10 @@ export function createUfdServer({
         return json(res, 200, await training.summary(url.searchParams.get('folder'), url.searchParams.get('engine') ?? undefined));
       if (url.pathname === '/api/training/estimate' && req.method === 'POST')
         return json(res, 200, await training.estimate(await body(req)));
+      if (url.pathname === '/api/training/base-retention' && req.method === 'POST') {
+        const input = await body(req, 4096);
+        return json(res, 200, await rights.recordBase(await training.baseRevision(input), input));
+      }
       if (url.pathname === '/api/training/weights' && req.method === 'GET')
         return json(res, 200, await training.weights());
       if (url.pathname === '/api/training/language-models' && req.method === 'GET')
@@ -302,21 +308,35 @@ export function createUfdServer({
       if (url.pathname === '/api/training/weights' && req.method === 'POST')
         return json(res, 201, await training.downloadWeights(await body(req)));
       if (url.pathname === '/api/training/runs') {
-        if (req.method === 'GET') return json(res, 200, await training.list());
+        if (req.method === 'GET') return json(res, 200, await training.retainedList());
         if (req.method === 'POST') return json(res, 202, await training.start(await body(req)));
       }
       const trainingRun = new RegExp('^/api/training/runs/([a-f0-9-]+)(?:/(cancel|resume|artifact|revalidate|preview|cleanup-remote|publication|provenance))?$').exec(url.pathname);
       if (trainingRun) {
         const [, id, action] = trainingRun;
-        if (req.method === 'GET' && !action) return json(res, 200, await training.get(id));
-        if (req.method === 'POST' && action === 'cancel') return json(res, 202, await training.cancel(id));
-        if (req.method === 'POST' && action === 'cleanup-remote')
-          return json(res, 200, await training.cleanupRemote(id, (await body(req)).confirmed));
+        if (req.method === 'GET' && !action) return json(res, 200, await training.retained(await training.get(id)));
+        if (req.method === 'POST' && action === 'cancel') {
+          const run = await training.cancel(id);
+          return json(res, 202, { id: run.id, status: run.status });
+        }
+        if (req.method === 'POST' && action === 'cleanup-remote') {
+          const run = await training.cleanupRemote(id, (await body(req)).confirmed);
+          return json(res, 200, { id: run.id, status: run.status, cleanedAt: run.remote.cleanedAt });
+        }
+        if (req.method === 'POST' && ['revalidate', 'preview', 'resume'].includes(action))
+          await training.retained(await training.get(id));
         if (req.method === 'POST' && action === 'revalidate') return json(res, 200, await training.revalidate(id));
         if (req.method === 'POST' && action === 'preview') return json(res, 200, await training.preview(id, await body(req, 8192)));
         if (req.method === 'POST' && action === 'resume') return json(res, 202, await training.resume(id));
         if (req.method === 'GET' && action === 'provenance') {
           const { run, receipt, dataset } = await training.provenanceRun(id);
+          try { await training.retained(run); }
+          catch (error) {
+            if (!(error instanceof RetentionError) || !receipt) throw error;
+            const proof = await provenance.signedManifest({ runId: run.id, trainingReceipt: receipt,
+              currentDataset: dataset, access: 'minimal-proof-only' });
+            return json(res, 200, proof);
+          }
           const manifest = manifestFromUfd({ runs: [run], redacted: true });
           const graph = loadProvenance(manifest);
           const roots = { training: join(dataDir, '.ufd-training'), weights: join(dataDir, '.ufd-vision-weights'),
@@ -328,6 +348,7 @@ export function createUfdServer({
           res.setHeader('content-disposition', 'attachment; filename="model-provenance.json"');
           return json(res, 200, signed);
         }
+        if (action) await training.retained(await training.get(id));
         if (req.method === 'GET' && action === 'publication')
           return json(res, 200, await training.publication(id));
         if (req.method === 'GET' && action === 'artifact') {
@@ -364,6 +385,10 @@ export function createUfdServer({
           await annotations.history(url.searchParams.get('folder'), url.searchParams.get('id')));
       }
       if (url.pathname === '/api/datasets/rights') {
+        if (req.method === 'GET' && url.searchParams.get('deletion-plan') === '1') {
+          const { datasets } = await catalog.snapshot();
+          return json(res, 200, await rights.deletionPlan(url.searchParams.get('folder'), datasets.map(({ folder }) => folder), await training.list()));
+        }
         if (req.method === 'GET') return json(res, 200, await rights.status(url.searchParams.get('folder')));
         if (req.method === 'POST') return json(res, 200, await rights.record(await body(req)));
       }
@@ -372,7 +397,10 @@ export function createUfdServer({
         return json(res, 200, await quality.report(url.searchParams.get('folder')));
       }
       if (url.pathname === '/api/datasets/files' && req.method === 'GET') {
-        return json(res, 200, await library.list(url.searchParams.get('folder'), Object.fromEntries(url.searchParams)));
+        const folder = url.searchParams.get('folder');
+        const state = await rights.open(await library.state(), true);
+        return json(res, 200, await library.list(folder, Object.fromEntries(url.searchParams),
+          (_state, row) => rights.sourceRetained(state, folder, row)));
       }
       if (url.pathname === '/api/datasets/membership' && req.method === 'POST') {
         return json(res, 200, await library.move(await body(req)));
@@ -382,8 +410,9 @@ export function createUfdServer({
           (state, row) => !isSealedDigest(state, row.sha256));
         const distribution = url.searchParams.get('distribution') === 'true';
         const stored = await library.state();
-        const state = distribution ? await rights.open(stored, true) : stored;
-        const rows = data.records.filter((row) => !isSealedDigest(state, row.sha256));
+        const state = await rights.open(stored, true);
+        const rows = data.records.filter((row) => !isSealedDigest(state, row.sha256) &&
+          rights.sourceRetained(state, data.folder, row));
         const records = distribution ? rows.map((row) => {
           const provenance = row.provenance;
           const decision = rights.enforce(state, data.folder, row, 'redistribute',
@@ -394,7 +423,7 @@ export function createUfdServer({
         return json(res, 200, { ...data, records });
       }
       if (url.pathname === '/api/datasets/file' && req.method === 'GET') {
-        const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'), outsideHoldout);
+        const entry = await library.download(url.searchParams.get('folder'), url.searchParams.get('id'), retainedSource);
         res.writeHead(200, {
           'content-type': 'application/octet-stream', 'content-length': String(entry.bytes),
           'x-content-type-options': 'nosniff', 'cache-control': 'no-store',
@@ -428,13 +457,24 @@ export function createUfdServer({
       if (req.method === 'GET' && url.pathname === '/api/jobs')
         return json(res, 200, [...jobs.values()].reverse());
       if (req.method === 'GET' && url.pathname === '/api/manifest') {
-        const data = await manifest(dataDir, url.searchParams.get('folder'));
+        const folder = url.searchParams.get('folder');
+        const data = await manifest(dataDir, folder);
         if (!data) return json(res, 404, { error: 'No manifest' });
         res.setHeader('content-disposition', 'attachment; filename="manifest.json"');
-        const state = await library.state();
-        const visible = (row) => !isSealedDigest(state, row.sha256 ?? row.download?.sha256);
-        return json(res, 200, { ...data, records: data.records.filter(visible),
-          ...(data.imports ? { imports: data.imports.map((batch) => ({ ...batch, items: batch.items.filter(visible) })) } : {}) });
+        const state = await rights.open(await library.state(), true);
+        const denied = new Set();
+        const records = data.records.filter((record) => {
+          const row = library.describeRecord(folder, record);
+          const digest = row?.sha256;
+          if (isSealedDigest(state, digest) || !rights.sourceRetained(state, folder, row)) {
+            if (digest) denied.add(digest);
+            return false;
+          }
+          return true;
+        });
+        return json(res, 200, { ...data, records,
+          ...(data.imports ? { imports: data.imports.map((batch) => ({ ...batch,
+            items: batch.items.filter((item) => !denied.has(item.sha256 ?? item.download?.sha256)) })) } : {}) });
       }
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(200, {

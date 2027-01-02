@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { RetentionError } from './rights/service.mjs';
 import { checkPlan } from './experiment-orchestrator/contract.mjs';
 import { check, sha } from './dataset-library.mjs';
 import { protectedEvaluationSets } from './blind-vault.mjs';
@@ -21,11 +22,15 @@ export function experimentService({ library, training, ledger, quality }) {
       if (body.kind === 'experiment-plan') campaigns.set(body.value.id, structuredClone(body.value));
     return campaigns;
   }
-  async function get(id) {
+  async function stored(id) {
     const record = (await records()).get(id);
     check(record, 'Unknown experiment campaign');
     return record;
   }
+  async function view(record) {
+    return { ...record, authorizationStatus: await training.experimentRights(record.selection, record.binding.sha256, record.model) };
+  }
+  async function get(id) { return view(await stored(id)); }
   async function options() {
     const state = await library.state();
     return { datasets: Object.entries(state.splits).filter(([, plan]) => plan.lockedAt)
@@ -102,14 +107,16 @@ export function experimentService({ library, training, ledger, quality }) {
         comparison: toComparisonProtocol(manifest, plan),
         provenance: plan.experiments.map((experiment) => toProvenanceRun(experiment, plan)),
         execution: 'disabled' };
+      const visible = await view(value);
       await ledger.append('experiment-plan', value);
-      return value;
+      return visible;
     });
   }
 
   function approve(id, approval) {
     return serialized(async () => {
-      const record = await get(id);
+      const record = await stored(id);
+      await view(record);
       check(record.campaign.state === 'planned' && approval?.confirmed === true &&
         approval.planFingerprint === record.plan.planFingerprint, 'Confirm the exact unapproved plan');
       const context = await training.experimentContext(record.selection);
@@ -121,25 +128,37 @@ export function experimentService({ library, training, ledger, quality }) {
         at: new Date().toISOString(), actor: 'ufd-local-operator', approves: approval.approves,
       });
       const value = { ...record, campaign, frozen: record.plan.planFingerprint, approvalRights: context.receipt };
+      const visible = await view(value);
       await ledger.append('experiment-plan', value);
-      return value;
+      return visible;
     });
   }
   function prepare(id, approval) {
     return serialized(async () => {
-      const record = await get(id);
+      const record = await stored(id);
+      await view(record);
       check(record.campaign.state === 'ready' && record.frozen === record.plan.planFingerprint &&
         approval?.planFingerprint === record.frozen, 'Approve the exact plan before preparing a campaign');
       checkPlan(record.manifest, record.plan);
-      if (record.orchestration) return record;
+      if (record.orchestration) return view(record);
       const orchestration = { status: 'inactive', acceptedAt: new Date().toISOString(), planFingerprint: record.frozen,
         attempts: [], checkpoints: [], reconciliation: 'no-execution',
         reason: 'Reservations and physical isolation contracts are not qualified' };
       const value = { ...record, orchestration };
+      const visible = await view(value);
       await ledger.append('experiment-plan', value);
-      return value;
+      return visible;
     });
   }
-  return { options, get, create, approve, prepare, async list() { return [...(await records()).values()].map(
-    ({ id, manifest, campaign, frozen }) => ({ id, objective: manifest.objective, state: campaign.state, frozen })); } };
+  async function list() {
+    const visible = [];
+    for (const record of (await records()).values()) {
+      try {
+        const { id, manifest, campaign, frozen, authorizationStatus } = await view(record);
+        visible.push({ id, objective: manifest.objective, state: campaign.state, frozen, authorizationStatus });
+      } catch (error) { if (!(error instanceof RetentionError)) throw error; }
+    }
+    return visible;
+  }
+  return { options, get, create, approve, prepare, list };
 }

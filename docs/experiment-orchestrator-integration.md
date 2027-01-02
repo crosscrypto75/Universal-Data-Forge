@@ -202,3 +202,5 @@ The web app imports only the pure checkPlan contract. An approved plan must alre
 | E007-011-H | Reconnection can leave an outstanding stop unreconciled |
 
 Activation is deferred pending the shared COR-004 contracts. UFD-014 owns transactional reservations and UFD-015 must provide physical isolation and stop evidence. Lost responses, timeouts and local declarations cannot release reservations.
+
+DOT-UFD-009 keeps campaign approval historical. The page reads current dataset and base retention rights and distinguishes historical approval from current train and validation decisions. If conservation is denied, the campaign is withheld from lists and direct access. Preparing an approved campaign remains a consultation-only operation. A future executor must requalify rights, identities and capacity at execution time under the shared contracts.

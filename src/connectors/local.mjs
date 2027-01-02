@@ -169,7 +169,7 @@ export function localConnector(dir) {
     const record = current?.records.find((r) => r.source === 'Local' && r.id === params.get('id'));
     const sha = record?.download?.sha256;
     check(/^[0-9a-f]{64}$/.test(sha), 'Unknown local file');
-    await authorize?.(sha);
+    await authorize?.(sha, record, params.get('folder'));
     await ready();
     const file = join(store, sha);
     await verified(file, sha);

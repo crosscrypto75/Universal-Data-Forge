@@ -99,6 +99,7 @@ export function referenceVault(library, rights) {
     }
     const { plan, examples, referenceSha256 } = result;
     await rights?.requireRows(folder, examples.map(({ row }) => row), 'evaluate');
+    await rights?.requireRows(folder, examples.map(({ row }) => row), 'retain');
     return {
       folder, splitId: plan.id, datasetVersion: plan.version, referenceSha256, count: examples.length,
       async *inputs() {

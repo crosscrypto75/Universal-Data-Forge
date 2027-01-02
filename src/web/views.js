@@ -341,7 +341,13 @@ if (query) {
     };
     section.addEventListener('input', update);
     button(section, t('Vérifier les droits', 'Check rights'), refresh);
-    section.append(status); block.append(section);
+    const planResult = el('p'); planResult.setAttribute('role', 'status');
+    button(section, t('Consulter le plan de suppression', 'Review deletion plan'), async () => {
+      const plan = await api('datasets/rights?' + new URLSearchParams({ folder: dataset.folder, 'deletion-plan': '1' }));
+      planResult.textContent = t('Suppression non exécutée. Éléments à examiner ', 'Deletion pending. Items to review ') +
+        (plan.items.length + plan.models.length) + ' · ' + t('preuves conservées', 'proof records preserved');
+    });
+    section.append(status, planResult); block.append(section);
   }
   function datasetImport(block, dataset) {
     const details = el('details');

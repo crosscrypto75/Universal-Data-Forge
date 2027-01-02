@@ -36,6 +36,7 @@ export async function authorizeLanguageTest(library, inputFolder, run, rights) {
   check(rows.length > 0 && rows.length <= 64 && Array.isArray(keys) && keys.length === rows.length &&
     plan.blindSeal && blindSeal(plan, keys) === plan.blindSeal, 'Locked text reference fingerprint changed');
   await rights?.requireRows(folder, rows, 'evaluate');
+  await rights?.requireRows(folder, rows, 'retain');
   const byId = new Map(rows.map((row) => [row.id, row]));
   const cases = [];
   const seen = new Set();

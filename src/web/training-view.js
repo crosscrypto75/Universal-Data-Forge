@@ -80,6 +80,25 @@ async function buildTrainingView({ panel, datasets, projects = [], api, el, butt
   const languageBase = languageField(t('Modèle local préentraîné', 'Local pretrained model'), el('select'));
   const languageInfo = el('p');
   languageOptions.append(languageInfo);
+  function baseRetention(parent, selection) {
+    const label = el('label', t('Référence de vérification du droit de conserver cette révision', 'Evidence for retaining this revision') + ' ');
+    const reference = el('input'); reference.maxLength = 500;
+    label.append(reference); parent.append(label);
+    const result = el('p'); result.setAttribute('role', 'status');
+    button(parent, t('Consigner la conservation du modèle de base', 'Record base-model retention'), async () => {
+      const item = selection();
+      if (!item || reference.value.trim().length < 8) throw Error(t('Sélectionnez une révision et fournissez une référence.', 'Select a revision and provide an evidence reference.'));
+      if (!window.confirm(t('Je suis habilité à confirmer la licence et le droit de conserver cette révision et ses dérivés.',
+        'I am authorized to confirm the licence and the right to retain this revision and its derivatives.'))) return;
+      const saved = await api('training/base-retention', { engine: engine.value, id: item.id,
+        revision: item.revision, sha256: item.sha256, reference: reference.value, proof: 'license-verification',
+        confirmed: true, effect: 'grant' });
+      result.textContent = saved.id + ' · ' + saved.revision + ' · ' + saved.retained;
+    });
+    parent.append(result);
+  }
+  baseRetention(weightsPanel, () => availableWeights.find(({ id, cached }) => id === weightChoice.value && cached));
+  baseRetention(languageOptions, () => languageBases.find(({ id, unavailable }) => id === languageBase.value && !unavailable));
   const languageFields = {};
   for (const [key, title, value, min, max, step] of [
     ['accumulation', t('Accumulation des gradients', 'Gradient accumulation'), 1, 1, 8, 1],

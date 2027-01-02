@@ -256,3 +256,7 @@ See the [provenance and trust storage contract](provenance-integration.md). The 
 | Autonomous orchestration | Unavailable | DOT-UFD-007 A–H retained in the integration guide pending shared contracts |
 
 | Consult a saved comparison and analyze historical metrics | Functional | UFD-006 checks retention on consultation and an explicit current analyze-metrics grant for new calculations. Tests cover missing authorization, revocation and preserved signed history. The final test remains descriptive only. |
+
+| DOT-UFD-009 result conservation | Functional access controls | The same rights gate covers the relevant source partitions, pretrained revisions and their descendants for lists, direct reads and artifacts. The deletion plan is advisory and preserves authenticated minimal proof. |
+| Fresh benchmark without analysis rights | Individual evaluation only | Fresh and historical comparative calculations require analyze-metrics. The UI shows when a fresh report was withheld. |
+| Consult inactive campaign after revocation | Functional | Historical approval, current rights and requalification are displayed independently. No execution route. |

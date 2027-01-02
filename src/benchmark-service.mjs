@@ -2,11 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { check, sha } from './dataset-library.mjs';
-import { InputError } from './workspace.mjs';
+import { AnalysisRightsError, RetentionError } from './rights/service.mjs';
 import { benchmarkProtocol, benchmarkRegistry } from './benchmark-registry.mjs';
 import { comparisonReport, comparisonCsv } from './benchmark-report.mjs';
 import { compareModels, fromUfdBlindComparison, fromUfdTrainingRuns } from './model-comparison/index.mjs';
-import { blindSeal, protectedEvaluationSets } from './blind-vault.mjs';
+import { protectedEvaluationSets } from './blind-vault.mjs';
 import { verifyEnvelope } from './provenance/ledger.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -51,7 +51,8 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
       if (error.code !== 'ENOENT') throw error;
     }
     check(run, 'Unknown benchmark run');
-    if (run.report || run.reportSha256 || (run.status === 'complete' && run.benchmark?.domain === 'text-exact-match'))
+    if (run.report || run.reportSha256 || (run.status === 'complete' && run.benchmark?.domain === 'text-exact-match' &&
+      run.aggregation !== 'withheld'))
       check(run.report?.schemaVersion === 1 &&
       run.reportSha256 === sha(JSON.stringify(run.report)), 'Stored benchmark report fingerprint changed');
     if (run.status === 'running') {
@@ -63,8 +64,13 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
   }
 
   async function archived(run) {
-    if (!run.report) return run;
-    await rights.metricRights([finalMetricInputs(run.folder, run.report.dataset, await library.state())], { consult: true });
+    const inputs = run.reference
+      ? (await Promise.all(run.models.map((model) => evaluation.resultInputs({ folder: run.folder, protocol: run.reference,
+        model: { id: model.modelId, sha256: model.modelSha256 } })))).flat()
+      : run.evaluations.length
+        ? (await Promise.all((await Promise.all(run.evaluations.map((id) => evaluation.get(id)))).map(evaluation.resultInputs))).flat()
+        : await Promise.all(run.models.map((model) => training.resultInputs(model.modelId, model.modelSha256)));
+    await rights.outputRights(inputs, { inProcess: active?.run?.id === run.id && run.status === 'running' });
     return run;
   }
 
@@ -82,12 +88,11 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
         const run = await get(entry.name.slice(0, -5));
         try { return await archived(run); }
         catch (error) {
-          if (!(error instanceof InputError)) throw error;
-          const { report, reportSha256, ...metadata } = run;
-          return { ...metadata, reportAccess: 'unavailable' };
+          if (!(error instanceof RetentionError)) throw error;
+          return null;
         }
       })))
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+      .filter(Boolean).sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
   async function storedEvaluations(ids) {
@@ -97,44 +102,29 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
     return Promise.all(ids.map((id) => evaluation.get(id)));
   }
 
-  function finalMetricInputs(folder, identity, state) {
-    const { splitId, version, referenceSha256 } = identity;
-    const plan = state.splits['folder:' + folder.toLowerCase()];
-    const keys = state.answerKeys?.[splitId];
-    check(plan?.lockedAt && plan.id === splitId && plan.version === version && Array.isArray(keys) &&
-      blindSeal(plan, keys) === referenceSha256 && (!plan.blindSeal || plan.blindSeal === referenceSha256),
-    'The recorded final test identity is unavailable');
-    return { folder, rows: plan.rows.filter((row) => row.partition === 'test') };
-  }
-
   async function compare(ids) {
     const evaluations = await storedEvaluations(ids);
-    const { folder, protocol } = evaluations[0];
-    check(protocol && evaluations.every((run) => run.status === 'complete' && run.folder === folder &&
-      run.protocol?.splitId === protocol.splitId && run.protocol?.datasetVersion === protocol.datasetVersion &&
-      run.protocol?.referenceSha256 === protocol.referenceSha256), 'The recorded final test identities differ');
-    const inputs = [finalMetricInputs(folder, { ...protocol, version: protocol.datasetVersion }, await library.state())];
-    for (const run of evaluations) {
-      const evidence = await training.provenanceRun(run.model.id);
-      check(evidence.receipt && evidence.run.artifact?.sha256 === run.model.sha256,
-        'Historical metrics require the recorded model provenance');
-      inputs.push(await training.metricInputs(evidence.run));
-    }
-    await rights.metricRights(inputs);
+    await rights.metricRights((await Promise.all(evaluations.map(evaluation.resultInputs))).flat());
     return comparisonReport(evaluations);
   }
 
   async function recipeOptions() {
-    const runs = (await training.list()).filter((run) => run.status === 'complete' && run.artifact && run.provenance);
+    const runs = (await training.retainedList()).filter((run) => run.status === 'complete' && run.artifact && run.provenance);
     const files = await (async () => { await directory(root); await directory(recipes);
       return readdir(recipes, { withFileTypes: true }); })().catch((e) => {
       if (e.code !== 'ENOENT') throw e;
       return [];
     });
+    const visibleReports = [];
+    for (const file of files) {
+      const id = file.name.slice(0, -5);
+      if (!file.isFile() || !file.name.endsWith('.json') || !fingerprint.test(id)) continue;
+      try { await recipeReport(id); visibleReports.push(id); }
+      catch (error) { if (!(error instanceof RetentionError)) throw error; }
+    }
     return { runs: runs.map(({ id, folder, engine, config, splitId, artifact, finishedAt }) =>
       ({ id, folder, engine, seed: config.seed, splitId, sha256: artifact.sha256, finishedAt })),
-    reports: files.filter((file) => file.isFile() && file.name.endsWith('.json'))
-      .map((file) => file.name.slice(0, -5)).filter((id) => fingerprint.test(id)).sort() };
+    reports: visibleReports.sort() };
   }
 
   async function compareRecipes(input) {
@@ -224,11 +214,18 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
         run.completed++;
         await save(run);
       }
-      const report = comparisonReport(await storedEvaluations(run.evaluations));
       outcome.status = 'complete';
-      outcome.comparability = report.comparability;
-      outcome.report = report;
-      outcome.reportSha256 = sha(JSON.stringify(report));
+      try {
+        const report = await compare(run.evaluations);
+        outcome.aggregation = 'complete';
+        outcome.comparability = report.comparability;
+        outcome.report = report;
+        outcome.reportSha256 = sha(JSON.stringify(report));
+      } catch (error) {
+        if (!(error instanceof AnalysisRightsError || error instanceof RetentionError)) throw error;
+        outcome.aggregation = 'withheld';
+        outcome.aggregationReason = error.message;
+      }
     } catch (error) {
       outcome.status = closed ? 'interrupted' : 'failed';
       outcome.error = error.code ? 'Benchmark process or storage error (' + error.code + ')' : error.message;
@@ -259,16 +256,18 @@ export function benchmarkService(dir, evaluation, { training, library, ledger, r
     try {
       const models = input.models.map(({ modelId, modelSha256 }) => ({ modelId, modelSha256 }));
       const identities = [];
+      let reference;
       for (const model of models) {
         const result = await evaluation.inspect({ folder: input.folder, ...model });
         check(result.protocolId === spec.blindProtocol, 'Selected model is incompatible with this benchmark protocol');
         identities.push(result.comparisonId);
+        reference ??= result.reference;
       }
       check(new Set(identities).size === 1, 'Selected models do not share the same locked comparison protocol');
       const run = {
         id: randomUUID(), schemaVersion: 1, folder: input.folder, status: 'running',
         startedAt: new Date().toISOString(), benchmark: spec, comparisonId: identities[0],
-        models, evaluations: [], completed: 0,
+        models, reference, evaluations: [], completed: 0,
       };
       ticket.run = run;
       await save(run);

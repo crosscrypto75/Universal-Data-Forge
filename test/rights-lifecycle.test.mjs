@@ -176,3 +176,29 @@ test('A006-01 quarantine keeps expiry actionable through the entire lineage', ()
   assert.deepEqual(plan.datasets.map(({ subjectId }) => subjectId), ['set']);
   assert.deepEqual(plan.models.map(({ subjectId }) => subjectId), ['model']);
 });
+
+test('retention of a pretrained revision requires exact evidence and a later grant cannot overturn a denial', async (t) => {
+  const { mkdtemp, rm } = await import('node:fs/promises');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const { datasetRights } = await import('../src/rights/service.mjs');
+  const { provenanceLedger } = await import('../src/provenance/ledger.mjs');
+  const dir = await mkdtemp(join(tmpdir(), 'ufd-base-rights-'));
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  const state = { splits: {} };
+  const library = { state: async () => state, exclusive: async (run) => run(state) };
+  const open = () => datasetRights(library, provenanceLedger(dir));
+  let rights = open();
+  const base = { id: 'test-base', revision: 'r1', sha256: 'a'.repeat(64), license: 'MIT' };
+  const row = { id: 'a', sha256: 'b'.repeat(64), rights: 'private-use-only' };
+  const inputs = [{ folder: 'Fixture', rows: [row], externalModel: base }];
+  const statement = { confirmed: true, proof: 'license-verification', reference: 'Evidence for the fixture revision', effect: 'grant' };
+  await assert.rejects(() => rights.outputRights(inputs), /Model revision rights.*review-required/);
+  assert.equal((await rights.recordBase(base, statement)).retained, 'allowed');
+  await rights.outputRights(inputs);
+  await assert.rejects(() => rights.outputRights([{ ...inputs[0], externalModel: { ...base, revision: 'r2' } }]), /review-required/);
+  assert.equal((await rights.recordBase(base, { ...statement, effect: 'deny' })).retained, 'denied');
+  rights = open();
+  assert.equal((await rights.recordBase(base, statement)).retained, 'denied');
+  await assert.rejects(() => rights.outputRights(inputs), /Model revision rights.*denied/);
+});

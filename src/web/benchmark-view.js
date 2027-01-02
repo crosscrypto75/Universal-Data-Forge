@@ -284,7 +284,8 @@ async function buildBenchmarkView({ panel, api, el, button, report }) {
         renderReport(saved.report);
         selectionChanged();
       });
-      if (run.reportAccess === 'unavailable') row.append(el('p', t('Rapport archivé indisponible', 'Archived report unavailable')));
+      if (run.aggregation === 'withheld') row.append(el('p', t('Évaluations terminées. Comparaison non produite.',
+        'Evaluations completed. Comparison withheld.') + ' ' + run.aggregationReason));
       batchHistory.append(row);
     }
     renderResults();

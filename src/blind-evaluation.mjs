@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { availableParallelism, cpus, freemem, release, totalmem } from 'node:os';
 import { performance } from 'node:perf_hooks';
 import { check, sha } from './dataset-library.mjs';
-import { referenceVault } from './blind-vault.mjs';
+import { RetentionError } from './rights/service.mjs';
+import { blindSeal, referenceVault } from './blind-vault.mjs';
 import { inferVisionBlind, visionProtocol, visionAbstentionProtocol, visionBlindStatus } from './vision-blind.mjs';
 import { visionFeature } from './torch-vision.mjs';
 import { inferBlind, protocol } from './blind-inference.mjs';
@@ -83,8 +84,35 @@ export function blindEvaluation(dataDir, library, training, rights) {
     return runs.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
   }
 
+  async function resultInputs({ folder, protocol, model }) {
+    const state = await library.state();
+    const plan = state.splits['folder:' + folder.toLowerCase()];
+    const keys = state.answerKeys?.[protocol?.splitId];
+    if (!plan?.lockedAt || plan.id !== protocol?.splitId || plan.version !== protocol.datasetVersion ||
+      !Array.isArray(keys) || blindSeal(plan, keys) !== protocol.referenceSha256 ||
+      (plan.blindSeal && plan.blindSeal !== protocol.referenceSha256))
+      throw new RetentionError('Result retention requires the recorded locked test identity');
+    return [await training.resultInputs(model.id, model.sha256),
+      { folder, rows: plan.rows.filter((row) => row.partition === 'test') }];
+  }
+
+  async function retained(run) {
+    if (run.resultSha256) check(evaluationDigest(run) === run.resultSha256, 'Evaluation result fingerprint has changed');
+    await rights.outputRights(await resultInputs(run), { inProcess: active?.run?.id === run.id && run.status === 'running' });
+    return run;
+  }
+
+  async function retainedList() {
+    const visible = [];
+    for (const run of await list()) {
+      try { visible.push(await retained(run)); }
+      catch (error) { if (!(error instanceof RetentionError)) throw error; }
+    }
+    return visible;
+  }
+
   async function models() {
-    const runs = await training.list();
+    const runs = await training.retainedList();
     const vision = runs.some((run) => run.status === 'complete' && run.engine === visionProtocol.engine)
       ? await visionBlindStatus() : null;
     const text = runs.some((run) => run.status === 'complete' && run.engine === languageProtocol.engine)
@@ -126,8 +154,16 @@ export function blindEvaluation(dataDir, library, training, rights) {
       outcome.status = controller.signal.aborted ? 'interrupted' : 'failed';
       outcome.error = error.code ? 'Evaluation storage or process error (' + error.code + ')' : error.message;
     }
-    const final = { ...run, ...outcome, finishedAt: new Date().toISOString() };
-    if (final.status === 'complete') final.resultSha256 = evaluationDigest(final);
+    let final = { ...run, ...outcome, finishedAt: new Date().toISOString() };
+    if (final.status === 'complete') {
+      try {
+        await rights.outputRights(await resultInputs(final));
+        final.resultSha256 = evaluationDigest(final);
+      } catch (error) {
+        final = { ...run, finishedAt: final.finishedAt, status: 'failed',
+          error: error instanceof RetentionError ? error.message : 'Could not verify retention before recording results' };
+      }
+    }
     try { await save(final); } finally { if (active === ticket) active = undefined; }
     return final;
   }
@@ -164,6 +200,7 @@ export function blindEvaluation(dataDir, library, training, rights) {
     check(typeof input.modelSha256 === 'string' && /^[a-f0-9]{64}$/.test(input.modelSha256),
       'Confirm the model fingerprint');
     const trained = await training.get(input.modelId);
+    await rights.outputRights([await training.resultInputs(input.modelId, input.modelSha256)]);
     if (trained.engine === languageProtocol.engine) {
       check(trained.status === 'complete' && trained.artifact?.sha256 === input.modelSha256,
         'Choose a completed, compatible LoRA model and confirm its fingerprint');
@@ -231,7 +268,8 @@ export function blindEvaluation(dataDir, library, training, rights) {
 
   async function inspect(input) {
     const { comparisonId, identity } = await prepare(input);
-    return { comparisonId, protocolId: identity.id };
+    return { comparisonId, protocolId: identity.id,
+      reference: { splitId: identity.splitId, datasetVersion: identity.datasetVersion, referenceSha256: identity.referenceSha256 } };
   }
 
   function claim() {
@@ -269,5 +307,5 @@ export function blindEvaluation(dataDir, library, training, rights) {
     }
   }
 
-  return { get, list, start, models, inspect, claim, wait, shutdown() { closed = true; active?.controller.abort(); } };
+  return { get, list, retained, retainedList, resultInputs, start, models, inspect, claim, wait, shutdown() { closed = true; active?.controller.abort(); } };
 }

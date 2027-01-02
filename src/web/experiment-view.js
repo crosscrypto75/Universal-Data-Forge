@@ -40,7 +40,7 @@ function buildExperimentPlans({ section, api, el, button }) {
   }
   async function refresh(selected = '') {
     saved.replaceChildren(new Option(t('Ouvrir un plan enregistré', 'Open a saved plan'), ''));
-    for (const row of await api('experiments')) saved.add(new Option(row.objective + ' · ' + row.state, row.id));
+    for (const row of await api('experiments')) saved.add(new Option(row.objective + ' · ' + (row.frozen ? t('approbation historique', 'historical approval') : row.state), row.id));
     saved.value = selected;
   }
   async function probe() {
@@ -69,7 +69,13 @@ function buildExperimentPlans({ section, api, el, button }) {
     }
     result.append(table);
     if (record.frozen) {
-      result.append(el('p', t('Plan approuvé et gelé', 'Approved and frozen plan')));
+      result.append(el('p', t('Plan approuvé et gelé · approbation historique', 'Approved and frozen plan · historical approval')));
+      const current = record.authorizationStatus.training;
+      result.append(el('p', current.denied
+        ? t('Droits actuels révoqués ou refusés', 'Current rights revoked or denied')
+        : current['review-required'] ? t('Droits actuels à vérifier', 'Current rights require review')
+          : t('Droits actuels train/validation autorisés', 'Current train/validation rights allowed')),
+      el('p', t('Nouvelle qualification requise avant toute exécution', 'New qualification required before any execution')));
       if (!record.orchestration) button(result, t('Préparer la campagne', 'Prepare campaign'), () => handle(async () => {
         show(await api('experiments/' + record.id + '/prepare', { planFingerprint: record.frozen }));
       }));

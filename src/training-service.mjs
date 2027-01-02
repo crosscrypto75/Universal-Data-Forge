@@ -14,6 +14,7 @@ import { protocol as cpuBlindProtocol } from './blind-inference.mjs';
 import { visionProtocol, visionAbstentionProtocol } from './vision-blind.mjs';
 import { languageModels } from './language-models.mjs';
 import { codeState } from './provenance/code-state.mjs';
+import { RetentionError } from './rights/service.mjs';
 import { datasetBinding, trainingHistory } from './provenance/run-manifest.mjs';
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
@@ -218,11 +219,16 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     return result;
   }
 
-  async function experimentContext(input) {
-    const model = (await experimentModels()).find((item) => item.id === input.modelId && item.engine === input.engine &&
-      item.revision === input.revision && (item.sha256 ?? null) === (input.modelSha256 ?? null));
-    check(model, 'Select an available model and its exact revision');
-    const adapter = engines.adapter(model.engine);
+  async function baseRevision(input) {
+    const adapter = engines.adapter(input.engine);
+    check(adapter?.language || adapter?.needsWeights, 'Choose a supported external model revision');
+    const { item } = adapter.language ? await textBases.verified(input.id) : await weights.verified(input.id);
+    check(item.revision === input.revision && item.sha256 === input.sha256, 'The external model revision or fingerprint changed');
+    return item;
+  }
+
+  async function experimentInputs(input) {
+    const adapter = engines.adapter(input.engine);
     const source = await splits.trainingSelection(input.folder, adapter);
     check(input.splitId === source.splitId && input.datasetVersion === source.datasetVersion, 'Confirm the locked dataset version');
     const classes = adapter.language ? [] : (input.classes ?? source.classes.filter((row) => row.train && row.validation).map(({ name }) => name));
@@ -230,6 +236,22 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
     const rows = source.rows(classes);
     const binding = datasetBinding(source, rows);
     check(binding.partitions.every(({ count }) => count), 'Training and validation require compatible files');
+    return { adapter, source, classes, rows, binding };
+  }
+
+  async function experimentRights(selection, expected, model) {
+    const { source, rows, binding } = await experimentInputs(selection);
+    if (expected !== binding.sha256) throw new RetentionError('The recorded planning dataset binding changed');
+    const current = await rights.outputRights([{ folder: source.folder, rows, externalModel: model.sha256 ? model : null }],
+      { describeTraining: true });
+    return { training: current.training, retention: 'allowed', futureExecution: 'requalification-required' };
+  }
+
+  async function experimentContext(input) {
+    const model = (await experimentModels()).find((item) => item.id === input.modelId && item.engine === input.engine &&
+      item.revision === input.revision && (item.sha256 ?? null) === (input.modelSha256 ?? null));
+    check(model, 'Select an available model and its exact revision');
+    const { adapter, source, classes, rows, binding } = await experimentInputs(input);
     const base = adapter.language ? (await textBases.verified(model.id)).item : null;
     if (adapter.needsWeights) await weights.verified(model.id);
     let receipt;
@@ -465,7 +487,10 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
       const selectedRows = source.rows(chosen.classes);
       const binding = datasetBinding(source, selectedRows);
       let decision;
-      if (!remote) decision = await rights?.receipt(source.folder, selectedRows, false, true);
+      if (!remote) {
+        decision = await rights?.receipt(source.folder, selectedRows, false, true);
+        await rights?.outputRights([{ folder: source.folder, rows: selectedRows, externalModel: base?.item ?? pretrained?.item }]);
+      }
       let authorization;
       if (remote) {
         const { datasets } = await workspaceSnapshot();
@@ -624,12 +649,33 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   }
 
   async function metricInputs(run) {
-    check(run.provenance?.dataset, 'Historical metrics require authenticated dataset provenance');
+    if (!run.provenance?.dataset) throw new RetentionError('Result retention requires authenticated dataset provenance');
     const source = await splits.trainingSelection(run.folder, engines.adapter(run.engine));
     const rows = source.rows(run.classes);
-    check(datasetBinding(source, rows).sha256 === run.provenance.dataset.sha256,
-      'Historical metrics require the recorded locked dataset version');
-    return { folder: source.folder, rows };
+    if (datasetBinding(source, rows).sha256 !== run.provenance.dataset.sha256)
+      throw new RetentionError('The prepared dataset or partitions changed; result retention is unverified');
+    return { folder: source.folder, rows, externalModel: run.base ?? run.pretrained };
+  }
+
+  async function retained(run) {
+    await rights.outputRights([await metricInputs(run)], { inProcess: active?.run.id === run.id && running.has(run.status) });
+    return run;
+  }
+
+  async function retainedList() {
+    const visible = [];
+    for (const run of await list()) {
+      try { visible.push(await retained(run)); }
+      catch (error) { if (!(error instanceof RetentionError)) throw error; }
+    }
+    return visible;
+  }
+
+  async function resultInputs(id, expectedSha256) {
+    const run = await get(id);
+    if (!run.provenance || run.status !== 'complete' || run.artifact?.sha256 !== expectedSha256)
+      throw new RetentionError('Result retention requires the recorded model revision and artifact');
+    return metricInputs(run);
   }
 
   async function publication(id) {
@@ -750,7 +796,7 @@ export function trainingService(dataDir, splits, fetchImpl, workspaceSnapshot, r
   return {
     activity: () => ({ active: Boolean(active), dispatches }),
     computeProviders, engines: engines.status, weights: weights.list, verifyWeights: weights.verified, downloadWeights: weights.download, summary, estimate, list, get, start: (input) => launch(input),
-    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, metricInputs, resourceAdvice, experimentModels, experimentContext,
+    resume: (id) => launch({}, id), cancel, artifact, revalidate, preview, cleanupRemote, publication, provenanceRun, metricInputs, resultInputs, retained, retainedList, resourceAdvice, baseRevision, experimentModels, experimentContext, experimentRights,
     textBases: textBases.list, verifyTextBase: textBases.verified,
     shutdown() { closed = true; active?.controller.abort(); },
   };
